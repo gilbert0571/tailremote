@@ -29,9 +29,12 @@ final class HostController {
     var networkError: String?
     var displayError: String?
     var directConfig: DirectNetworkConfig = SettingsStore.loadDirectNetwork()
+    var networkSettings: NetworkSettings = NetworkSettingsStore.load()
+    var networkWarning: String?
     private var directListening = false
     var directError: String?
     var onDirectConfigChanged: ((DirectNetworkConfig, @escaping @MainActor (Error?) -> Void) -> Void)?
+    var onNetworkSettingsChanged: ((NetworkSettings, @escaping @MainActor () -> Void) -> Void)?
     private var directUpdating = false
     private var directWaiters: [@MainActor () -> Void] = []
     private var restoreTask: Task<Void, Never>?
@@ -97,8 +100,13 @@ final class HostController {
         var next = directConfig
         if let enabled { next.enabled = enabled }
         if let port {
-            guard port >= 1024, port != TSAccess.localPort, port != UInt16(TSAccess.remotePort) else {
-                throw PlatformError("Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", status: 400)
+            guard NetworkSettings.isValidPort(port),
+                  port != TSAccess.localPort,
+                  port != TSAccess.remotePort else {
+                throw PlatformError(
+                    NetworkSettings.portRequirement(excluding: [TSAccess.remotePort, TSAccess.localPort]),
+                    status: 400
+                )
             }
             next.port = port
         }
@@ -358,6 +366,8 @@ final class HostController {
             "codecs": media.supportedCodecs, "localSettings": req.local,
             "update": AppUpdater.shared.remoteStatusPayload(),
             "direct": directStatusPayload(includeToken: req.local),
+            "network": networkStatusPayload(includeSecrets: req.local),
+            "networkWarning": networkWarning as Any,
             "lan": localLANs.map(\.dictionary)
         ]
         if !req.direct {
@@ -431,6 +441,165 @@ final class HostController {
             portValue = UInt16(p)
         }
         return ParsedDirectPost(enabled: enabled, port: portValue, rotateToken: rotateToken, token: token, pinned: pinned)
+    }
+
+    // MARK: - Network settings (Tailscale Serve ports, control server, CLI path)
+
+    func networkStatusPayload(includeSecrets: Bool) -> [String: Any] {
+        var payload: [String: Any] = [
+            "httpsPort": Int(TSAccess.remotePort),
+            "localPort": Int(TSAccess.localPort),
+            "defaultHTTPSPort": Int(NetworkSettings.defaultHTTPSPort),
+            "defaultLocalPort": Int(NetworkSettings.defaultLocalPort),
+            "controlServer": networkSettings.controlServer,
+            "controlServerDisplay": TSAccess.controlServerDisplay,
+            "officialControlServer": NetworkSettings.officialControlServer,
+            "usesOfficialControlServer": TSAccess.usesOfficialControlServer,
+            "tailscaleCLI": networkSettings.tailscaleCLI,
+            "tailscaleCLICandidates": TSAccess.candidatePaths(),
+        ]
+        if includeSecrets {
+            payload["warning"] = networkWarning as Any
+        }
+        return payload
+    }
+
+    private struct ParsedNetworkPost {
+        var httpsPort: UInt16?
+        var localPort: UInt16?
+        var controlServer: String?
+        var tailscaleCLI: String?
+    }
+
+    @inline(never)
+    private func parseNetworkPost(_ req: HostRequest) throws -> ParsedNetworkPost {
+        guard req.local else { throw PlatformError("Local access required.", status: 403) }
+        let body = try JSONObject.decode(req.body)
+        var parsed = ParsedNetworkPost(httpsPort: nil, localPort: nil, controlServer: nil, tailscaleCLI: nil)
+        if let value = try JSONObject.optInt(body, "httpsPort") {
+            guard NetworkSettings.isValidPort(UInt16(truncatingIfNeeded: value)) else {
+                throw PlatformError(
+                    NetworkSettings.portRequirement(excluding: [TSAccess.localPort, directConfig.port]),
+                    status: 400
+                )
+            }
+            parsed.httpsPort = UInt16(truncatingIfNeeded: value)
+        }
+        if let value = try JSONObject.optInt(body, "localPort") {
+            guard NetworkSettings.isValidPort(UInt16(truncatingIfNeeded: value)) else {
+                throw PlatformError(
+                    NetworkSettings.portRequirement(excluding: [TSAccess.remotePort, directConfig.port]),
+                    status: 400
+                )
+            }
+            parsed.localPort = UInt16(truncatingIfNeeded: value)
+        }
+        if let value = try JSONObject.optString(body, "controlServer") {
+            guard let normalized = NetworkSettings.normalizeControlServer(value) else {
+                throw PlatformError(NetworkSettings.controlServerRequirement, status: 400)
+            }
+            parsed.controlServer = normalized
+        }
+        if let value = try JSONObject.optString(body, "tailscaleCLI") {
+            guard let normalized = NetworkSettings.normalizeCLIPath(value) else {
+                throw PlatformError(NetworkSettings.cliPathRequirement, status: 400)
+            }
+            parsed.tailscaleCLI = normalized
+        }
+        return parsed
+    }
+
+    /// Validates and persists network settings. Port conflicts are rejected against the
+    /// currently active ports, and a custom CLI path must exist and pass the same trust
+    /// checks the built-in candidates use.
+    @inline(never)
+    func updateNetwork(
+        httpsPort: UInt16?,
+        localPort: UInt16?,
+        controlServer: String?,
+        tailscaleCLI: String?,
+        completion: @escaping @MainActor (Result<[String: Any], Error>) -> Void
+    ) {
+        var next = networkSettings
+        if let httpsPort {
+            let local = localPort ?? next.localPort
+            guard httpsPort != local else {
+                completion(.failure(PlatformError("The HTTPS port and the local port must differ.", status: 400)))
+                return
+            }
+            guard httpsPort != directConfig.port else {
+                completion(.failure(PlatformError(
+                    "Port \(httpsPort) is already used by Direct Network.", status: 409
+                )))
+                return
+            }
+            next.httpsPort = httpsPort
+        }
+        if let localPort {
+            let https = httpsPort ?? next.httpsPort
+            guard localPort != https else {
+                completion(.failure(PlatformError("The HTTPS port and the local port must differ.", status: 400)))
+                return
+            }
+            guard localPort != directConfig.port else {
+                completion(.failure(PlatformError(
+                    "Port \(localPort) is already used by Direct Network.", status: 409
+                )))
+                return
+            }
+            next.localPort = localPort
+        }
+        if let controlServer { next.controlServer = controlServer }
+        if let tailscaleCLI {
+            if !tailscaleCLI.isEmpty {
+                guard FileManager.default.isExecutableFile(atPath: tailscaleCLI) else {
+                    completion(.failure(PlatformError(
+                        "No executable Tailscale CLI found at \(tailscaleCLI).", status: 400
+                    )))
+                    return
+                }
+                guard TSAccess.isTrustedExecutable(at: tailscaleCLI) else {
+                    completion(.failure(PlatformError(
+                        "\(tailscaleCLI) is not owned by you or root, or is writable by others.", status: 400
+                    )))
+                    return
+                }
+            }
+            next.tailscaleCLI = tailscaleCLI
+        }
+
+        let previous = networkSettings
+        do {
+            try NetworkSettingsStore.save(next)
+        } catch {
+            completion(.failure(error))
+            return
+        }
+        networkSettings = next
+        let changes = TSAccess.applyNetworkSettings(next)
+        networkWarning = nil
+        let payload: [String: Any] = [
+            "ok": true,
+            "restartRequired": changes.localPort,
+            "reconnected": changes.httpsPort || changes.cli,
+            "network": networkStatusPayload(includeSecrets: true),
+        ]
+        if changes.localPort {
+            // The loopback listener owns a fixed socket for the process lifetime, so the
+            // app must restart. Restore the previous value in memory to keep this session
+            // consistent until the user relaunches.
+            networkSettings = NetworkSettings(
+                httpsPort: next.httpsPort,
+                localPort: previous.localPort,
+                controlServer: next.controlServer,
+                tailscaleCLI: next.tailscaleCLI
+            )
+        }
+        if let onNetworkSettingsChanged, changes.httpsPort || changes.cli {
+            onNetworkSettingsChanged(next) { completion(.success(payload)) }
+        } else {
+            completion(.success(payload))
+        }
     }
 
     private struct ParsedOffer {
@@ -767,6 +936,16 @@ final class HostController {
                     ) { cont.resume(with: $0) }
                 }
                 response = directStatusPayload(includeToken: true)
+            case ("POST", "/api/network"):
+                let parsed = try parseNetworkPost(req)
+                response = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<[String: Any], Error>) in
+                    updateNetwork(
+                        httpsPort: parsed.httpsPort,
+                        localPort: parsed.localPort,
+                        controlServer: parsed.controlServer,
+                        tailscaleCLI: parsed.tailscaleCLI
+                    ) { cont.resume(with: $0) }
+                }
             case ("POST", "/api/offer"):
                 response = try await handleOffer(req)
             case ("POST", let p) where p.hasPrefix("/api/sessions/"):

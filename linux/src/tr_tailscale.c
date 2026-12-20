@@ -89,7 +89,7 @@ static void strip_trailing_dot(char *s) {
     }
 }
 
-static bool check_trusted_parent_dirs(const char *path) {
+static bool check_parent_dirs_safe(const char *path, bool allow_owner_uid) {
     char raw_dir[PATH_MAX];
     snprintf(raw_dir, sizeof(raw_dir), "%s", path);
     char *slash = strrchr(raw_dir, '/');
@@ -101,11 +101,12 @@ static bool check_trusted_parent_dirs(const char *path) {
     }
     char dir[PATH_MAX];
     if (!realpath(raw_dir, dir)) return false;
+    const uid_t self = geteuid();
     for (;;) {
         struct stat st;
-        if (lstat(dir, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != 0 || (st.st_mode & 0022) != 0) {
-            return false;
-        }
+        if (lstat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+        bool owner_ok = (st.st_uid == 0) || (allow_owner_uid && st.st_uid == self);
+        if (!owner_ok || (st.st_mode & 0022) != 0) return false;
         if (dir[0] == '/' && dir[1] == '\0') break;
         char *sep = strrchr(dir, '/');
         if (!sep) return false;
@@ -118,6 +119,39 @@ static bool check_trusted_parent_dirs(const char *path) {
     return true;
 }
 
+static char g_ts_cli_override[PATH_MAX];
+static char g_ts_cli_resolved[PATH_MAX];
+static char g_ts_cli_note[192];
+
+static bool trusted_candidate(const char *cand, char *resolved, size_t cap, bool allow_owner_uid) {
+    if (!cand || !cand[0] || !realpath(cand, resolved)) return false;
+    struct stat st;
+    if (lstat(resolved, &st) != 0 || !S_ISREG(st.st_mode)) return false;
+    bool owner_ok = (st.st_uid == 0) || (allow_owner_uid && st.st_uid == geteuid());
+    if (!owner_ok || (st.st_mode & 0022) != 0 || (st.st_mode & 0111) == 0) return false;
+    if (access(resolved, X_OK) != 0) return false;
+    if (!check_parent_dirs_safe(cand, allow_owner_uid) ||
+        !check_parent_dirs_safe(resolved, allow_owner_uid)) {
+        return false;
+    }
+    return strlen(resolved) < cap;
+}
+
+void tr_tailscale_set_cli_path(const char *path) {
+    if (!path || !path[0]) {
+        g_ts_cli_override[0] = '\0';
+        g_ts_cli_resolved[0] = '\0';
+        g_ts_cli_note[0] = '\0';
+        return;
+    }
+    snprintf(g_ts_cli_override, sizeof(g_ts_cli_override), "%s", path);
+    g_ts_cli_resolved[0] = '\0';
+    g_ts_cli_note[0] = '\0';
+}
+
+const char *tr_tailscale_cli_path(void) { return g_ts_cli_resolved[0] ? g_ts_cli_resolved : NULL; }
+const char *tr_tailscale_cli_note(void) { return g_ts_cli_note[0] ? g_ts_cli_note : NULL; }
+
 static bool resolve_trusted_tailscale_bin(char *out, size_t cap) {
     static const char *const kCandidates[] = {
         "/usr/bin/tailscale",
@@ -125,15 +159,28 @@ static bool resolve_trusted_tailscale_bin(char *out, size_t cap) {
         "/bin/tailscale"
     };
     if (!out || cap == 0) return false;
+    g_ts_cli_resolved[0] = '\0';
+    g_ts_cli_note[0] = '\0';
+
+    /* An explicitly configured CLI wins, including binaries the user owns, but it is
+       still checked for world-writable parents before it can be executed. */
+    if (g_ts_cli_override[0]) {
+        char resolved[PATH_MAX];
+        if (trusted_candidate(g_ts_cli_override, resolved, sizeof(resolved), true)) {
+            snprintf(g_ts_cli_resolved, sizeof(g_ts_cli_resolved), "%s", resolved);
+            int n = snprintf(out, cap, "%s", resolved);
+            if (n > 0 && (size_t)n < cap) return true;
+        }
+        snprintf(g_ts_cli_note, sizeof(g_ts_cli_note),
+                 "Configured tailscale CLI \"%s\" is missing or not trusted; using discovery.",
+                 g_ts_cli_override);
+    }
+
     for (size_t i = 0; i < sizeof(kCandidates) / sizeof(kCandidates[0]); ++i) {
         const char *cand = kCandidates[i];
         char resolved[PATH_MAX];
-        if (!realpath(cand, resolved)) continue;
-        struct stat st;
-        if (lstat(resolved, &st) != 0 || !S_ISREG(st.st_mode)) continue;
-        if (st.st_uid != 0 || (st.st_mode & 0022) != 0 || (st.st_mode & 0111) == 0) continue;
-        if (access(resolved, X_OK) != 0) continue;
-        if (!check_trusted_parent_dirs(cand) || !check_trusted_parent_dirs(resolved)) continue;
+        if (!trusted_candidate(cand, resolved, sizeof(resolved), false)) continue;
+        snprintf(g_ts_cli_resolved, sizeof(g_ts_cli_resolved), "%s", resolved);
         int n = snprintf(out, cap, "%s", resolved);
         if (n > 0 && (size_t)n < cap) return true;
     }

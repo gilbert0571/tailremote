@@ -106,6 +106,13 @@ int tr_wol_send_magic_packet(const char *mac, const char *broadcast,
                              const tr_lan_iface_t *local_lans, size_t local_lan_count,
                              char *err_buf, size_t err_cap, int *http_status_out);
 
+/* Peer HTTPS port used for the WoL relay/probe URLs. Defaults to 7443, which is the
+   built-in Tailscale Serve port; hosts running on a custom HTTPS port call this so
+   wake-on-LAN relay keeps working across a mixed network. */
+#define TR_WOL_DEFAULT_PEER_HTTPS_PORT 7443
+void tr_wol_set_peer_https_port(uint16_t port);
+uint16_t tr_wol_peer_https_port(void);
+
 int tr_wol_relay_https_timeout(const char *peer_dns, const char *mac, const char *broadcast,
                                int timeout_ms,
                                char *via_out, size_t via_cap,

@@ -296,6 +296,9 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         }
         writeUpdateStatus(payload.addObj("update"), updaterMgr.snapshot());
         writeDirectStatus(payload.addObj("direct"), directCfg, directError, hostLocal);
+        writeNetworkStatus(payload.addObj("network"), state.network, directCfg.port,
+                           wideToUtf8String(tailscaleExePath()));
+        if (!state.networkWarning.empty()) payload.set("networkWarning", state.networkWarning);
         const auto localLans = wol::activeLanInterfaces();
         writeLanList(payload.addArr("lan"), localLans);
         if (!isDirect && !localLans.empty()) {

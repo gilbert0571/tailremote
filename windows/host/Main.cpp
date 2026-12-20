@@ -49,17 +49,11 @@ std::mutex trayUpdateMutex;
 TrayUpdateState trayUpdateState;
 
 uint16_t trayApiPort() {
+    // Same loopback listener the host binds: settings.json / TAILREMOTE_PANEL_PORT /
+    // TAILREMOTE_LOCAL_PORT all feed loadNetworkConfig().
     static const uint16_t cached = []() -> uint16_t {
-        wchar_t buf[16]{};
-        DWORD n = GetEnvironmentVariableW(L"TAILREMOTE_PANEL_PORT", buf, ARRAYSIZE(buf));
-        if (n > 0 && n < ARRAYSIZE(buf)) {
-            wchar_t* end = nullptr;
-            unsigned long v = wcstoul(buf, &end, 10);
-            if (end && *end == L'\0' && v >= 1024 && v <= 65535) {
-                return static_cast<uint16_t>(v);
-            }
-        }
-        return 17581;
+        const uint16_t port = tv::loadNetworkConfig().localPort;
+        return port ? port : tv::kNetDefaultLocalPort;
     }();
     return cached;
 }

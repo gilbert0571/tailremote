@@ -1,5 +1,6 @@
 #pragma once
 #include "Json.h"
+#include "NetworkSettings.h"
 #include "WakeOnLAN.h"
 #include <cstdint>
 #include <functional>
@@ -148,9 +149,13 @@ struct TailnetResult {
     Tailnet net;
     TailnetErrKind errKind = TailnetErrKind::None;
     std::string error;
+    // Non-fatal note (for example an empty CertDomains list on a self-hosted control
+    // plane). The connection still works, the viewer may need to trust the CA.
+    std::string warning;
     bool ok() const { return errKind == TailnetErrKind::None; }
 };
-TailnetResult readTailnet();
+// `httpsPort` builds the Serve authority (<DNSName>:<httpsPort>) the viewer connects to.
+TailnetResult readTailnet(uint16_t httpsPort = kNetDefaultHttpsPort);
 std::vector<TailnetPeer> availableDesktops(
     const std::vector<TailnetPeer>& peers,
     std::function<void(const std::vector<TailnetPeer>&)> onPartial = nullptr);
@@ -162,10 +167,16 @@ void ensureDefaultLaunchAtLogin();
 std::string resolvedLanguage();
 std::string skippedUpdateVersion();
 bool saveSettings(JsonVal, std::string* err = nullptr);
-bool configureServe(const Tailnet&, std::string& err, TailnetErrKind* kindOut = nullptr);
+bool configureServe(const Tailnet&, std::string& err, TailnetErrKind* kindOut = nullptr,
+                    uint16_t remotePort = kNetDefaultHttpsPort,
+                    uint16_t localPort = kNetDefaultLocalPort,
+                    bool officialControlPlane = true);
 
 template <class RunTailscale>
-inline bool configureServeWith(const Tailnet& net, std::string& err, TailnetErrKind* kindOut, RunTailscale&& runTailscale) {
+inline bool configureServeWith(const Tailnet& net, std::string& err, TailnetErrKind* kindOut, RunTailscale&& runTailscale,
+                                 uint16_t remotePort = kNetDefaultHttpsPort,
+                                 uint16_t localPort = kNetDefaultLocalPort,
+                                 bool officialControlPlane = true) {
     if (kindOut) *kindOut = TailnetErrKind::None;
     std::string raw;
     if (!runTailscale(L"serve status --json", raw, err, kindOut)) return false;
@@ -175,26 +186,34 @@ inline bool configureServeWith(const Tailnet& net, std::string& err, TailnetErrK
         err = "Invalid Tailscale Serve status";
         return false;
     }
-    auto failFatal = [&](const char* msg) {
+    auto failFatal = [&](const std::string& msg) {
         if (kindOut) *kindOut = TailnetErrKind::Fatal;
         err = msg;
         return false;
     };
-    switch (evaluateServeConfig(configDoc.root(), net.authority)) {
+    const std::string portText = std::to_string(remotePort);
+    switch (evaluateServeConfig(configDoc.root(), net.authority, remotePort, localPort)) {
         case ServeRouteState::AlreadyConfigured:
             return true;
         case ServeRouteState::PublicFunnel:
-            return failFatal("Port 7443 has public Funnel access enabled");
+            return failFatal("Port " + portText + " has public Funnel access enabled");
         case ServeRouteState::Conflict:
-            return failFatal("Tailscale port 7443 already serves a different application.");
+            return failFatal("Tailscale port " + portText + " already serves a different application.");
         case ServeRouteState::NeedsConfigure:
             break;
     }
-    if (net.certDomains.empty())
+    if (net.certDomains.empty() && officialControlPlane)
         return failFatal("Enable MagicDNS and HTTPS Certificates in your Tailscale Admin Console (https://login.tailscale.com/admin/dns).");
+    // A self-hosted control plane (Headscale) can issue Serve certificates from its own
+    // CA without publishing them in `tailscale status`, so an empty CertDomains list is
+    // only a hint there: keep the route configured and let the caller show a warning.
+    const std::string command = "serve --bg --https=" + portText + " http://127.0.0.1:" + std::to_string(localPort);
     std::string ignored;
-    return runTailscale(L"serve --bg --https=7443 http://127.0.0.1:17581", ignored, err, kindOut);
+    return runTailscale(std::wstring(command.begin(), command.end()), ignored, err, kindOut);
 }
+
+// The tailscale.exe selected by discovery or by the configured override.
+std::wstring tailscaleExePath();
 
 std::wstring executableDirectory();
 } // namespace tv

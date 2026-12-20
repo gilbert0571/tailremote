@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tr_host.h"
+#include "tr_settings.h"
 #include "tr_capture_fit.h"
 #include "tr_vdisp_state.h"
 #include "tr_update.h"
@@ -93,6 +94,8 @@ struct tr_host {
     char local_key[65];
     bool local_key_written;
     char url[320];
+    tr_network_settings_t net;
+    char network_warning[192];
     tr_vdisp_state_t vdisp;
     bool serve_started;
     bool serve_owned;
@@ -141,6 +144,7 @@ void tr_host_sync_sleep_inhibit(tr_host_t *host);
 bool tr_host_detach_session_locked(tr_host_t *host, tr_session_t *s);
 void tr_host_wake_reaper(tr_host_t *host);
 bool tr_host_update_idle_state_locked(tr_host_t *host);
+void tr_host_update_network_warning(tr_host_t *host);
 void tr_host_reap_stale_sessions(tr_host_t *host);
 
 /* tr_host_http.c */

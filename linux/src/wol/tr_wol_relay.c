@@ -62,8 +62,9 @@ int tr_wol_relay_https_timeout(const char *peer_dns, const char *mac, const char
 
     char url[340];
     char origin_hdr[340];
-    snprintf(url, sizeof(url), "https://%s:7443/api/wake", peer_dns);
-    snprintf(origin_hdr, sizeof(origin_hdr), "Origin: https://%s:7443", peer_dns);
+    const uint16_t peer_port = tr_wol_peer_https_port();
+    snprintf(url, sizeof(url), "https://%s:%u/api/wake", peer_dns, (unsigned)peer_port);
+    snprintf(origin_hdr, sizeof(origin_hdr), "Origin: https://%s:%u", peer_dns, (unsigned)peer_port);
 
     void *hdrs = NULL;
     hdrs = curl->slist_append(hdrs, origin_hdr);
@@ -121,6 +122,14 @@ int tr_wol_relay_https_timeout(const char *peer_dns, const char *mac, const char
     return 0;
 }
 
+static uint16_t g_peer_https_port = TR_WOL_DEFAULT_PEER_HTTPS_PORT;
+
+void tr_wol_set_peer_https_port(uint16_t port) {
+    g_peer_https_port = (port >= 1024 && port <= 65535) ? port : TR_WOL_DEFAULT_PEER_HTTPS_PORT;
+}
+
+uint16_t tr_wol_peer_https_port(void) { return g_peer_https_port; }
+
 typedef struct {
     char id[128];
     char name[128];
@@ -146,7 +155,8 @@ size_t tr_wol_probe_online_peers_deadline(const char *const *peer_ids,
         snprintf(m->id, sizeof(m->id), "%s", (peer_ids && peer_ids[i]) ? peer_ids[i] : "");
         snprintf(m->name, sizeof(m->name), "%s", (peer_names && peer_names[i]) ? peer_names[i] : "");
         snprintf(m->dns, sizeof(m->dns), "%s", peer_dns[i]);
-        snprintf(m->url, sizeof(m->url), "https://%s:7443/api/device", peer_dns[i]);
+        snprintf(m->url, sizeof(m->url), "https://%s:%u/api/device", peer_dns[i],
+                 (unsigned)tr_wol_peer_https_port());
     }
     if (job_count == 0) return 0;
 

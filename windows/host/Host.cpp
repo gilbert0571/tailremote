@@ -42,7 +42,13 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     HostState state(options ? options->transferDirectory : std::wstring{});
     state.test = test;
     state.physicalModes = !test || testOutput;
-    state.port = options ? options->port : (test ? 17582 : 17581);
+    // Port layout comes from the shared settings document (Tailscale Serve HTTPS port,
+    // loopback listener, control plane, tailscale CLI); explicit test options win.
+    state.network = test ? NetworkConfig{} : loadNetworkConfig();
+    const int requestedPort = options ? options->port : (test ? 17582 : int(state.network.localPort));
+    if (requestedPort > 0) state.network.localPort = static_cast<uint16_t>(requestedPort);
+    state.port = requestedPort;
+    setEffectiveNetworkConfig(state.network);
     state.localHost = "127.0.0.1:" + std::to_string(state.port);
     state.localKey = settings::generateLocalKey();
     if (state.localKey.empty()) {
@@ -63,7 +69,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         }
     } localKeyCleanup{persistLocalKey, state.localKey, localKeyOverride};
     state.web = std::move(web);
-    state.directCfg = test ? DirectConfig{} : loadDirectConfig();
+    state.directCfg = test ? DirectConfig{} : loadDirectConfig(state.network);
     if (!test && state.directCfg.enabled && state.directCfg.token.empty()) {
         state.directCfg.token = generateDirectToken();
         if (!state.directCfg.token.empty()) saveDirectConfig(state.directCfg);
@@ -107,11 +113,23 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 r.net.ip = "127.0.0.1";
                 return r;
             }
-            r = readTailnet();
+            NetworkConfig cfg;
+            uint16_t listenPort = 0;
+            {
+                std::lock_guard lock(mutex);
+                cfg = state.network;
+                listenPort = static_cast<uint16_t>(state.port > 0 ? state.port : int(cfg.localPort));
+            }
+            const bool officialControlPlane = cfg.usesOfficialControlServer();
+            r = readTailnet(cfg.httpsPort);
             if (!r.ok()) return r;
-            if (!configureServe(r.net, r.error, &r.errKind)) {
+            if (!configureServe(r.net, r.error, &r.errKind, cfg.httpsPort, listenPort, officialControlPlane)) {
                 if (r.errKind == TailnetErrKind::None) r.errKind = TailnetErrKind::Fatal;
             }
+            // With a self-hosted control plane an empty CertDomains list is a hint, not a
+            // blocker: the control server may issue Serve certificates from its own CA.
+            if (r.ok() && r.net.certDomains.empty() && !officialControlPlane)
+                r.warning = "The self-hosted control server did not report HTTPS certificate domains.";
             return r;
         };
         TailnetResult res = attempt();
@@ -127,6 +145,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         }
         std::lock_guard lock(mutex);
         net = std::move(current);
+        state.networkWarning = res.warning;
     };
     state.available = [test, fixtureWindow, testOutput] {
         auto outputs = displays();
@@ -318,7 +337,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                    .set("name", p.name)
                    .set("dns", p.dns)
                    .set("os", p.os)
-                   .set("url", p.url.empty() ? (p.dns.empty() ? std::string() : ("https://" + p.dns + ":7443")) : p.url)
+                   .set("url", p.url.empty() ? peerHTTPSBase(p.dns) : p.url)
                    .set("deviceType", p.deviceType.empty() ? "laptop" : p.deviceType)
                    .set("available", p.available)
                    .set("canWake", !p.lan.empty())
@@ -409,19 +428,23 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         {
             std::lock_guard dlock(directServerMutex);
             DirectConfig prev;
+            NetworkConfig netCfg;
+            uint16_t listenPort = 0;
             {
                 std::lock_guard lock(mutex);
                 prev = directCfg;
+                netCfg = state.network;
+                listenPort = static_cast<uint16_t>(state.port > 0 ? state.port : int(state.network.localPort));
             }
+            std::string portRequirement;
+            directPortRequirement(netCfg.httpsPort, netCfg.localPort, listenPort, portRequirement);
             DirectConfig next = prev;
             if (body["enabled"].isBool())
                 next.enabled = body.boolean("enabled");
             if (auto pv = body["port"]; !pv.isNull()) {
-                if (!pv.isInt())
-                    return replyError(res, "Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", 400);
-                int p = pv.i32();
-                if (!isValidDirectPort(p))
-                    return replyError(res, "Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", 400);
+                const int p = pv.isInt() ? pv.i32() : 0;
+                if (!pv.isInt() || !isValidDirectPort(p, netCfg.httpsPort, netCfg.localPort, listenPort))
+                    return replyError(res, portRequirement, 400);
                 next.port = static_cast<uint16_t>(p);
             }
             if (auto tokenVal = body["token"]; !tokenVal.isNull()) {
@@ -474,6 +497,73 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         }
         // Release revoked Direct sessions after both locks.
     });
+    server.Post("/api/network", [&](const Req& r, Res& res){
+        if (!state.local(r) || (test && !options)) return replyError(res, "Local access required.", 403);
+        auto bodyDoc = parseBody(r.body);
+        if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
+        auto body = bodyDoc.root();
+        if (!body.isObject()) return replyError(res, "Expected a JSON object", 400);
+
+        NetworkConfig next;
+        uint16_t directPort = 0;
+        {
+            std::lock_guard lock(mutex);
+            next = state.network;
+            directPort = directCfg.port;
+        }
+        bool restartRequired = false;
+
+        if (auto pv = body["httpsPort"]; !pv.isNull()) {
+            if (!pv.isInt() || !isValidNetPort(pv.i32()))
+                return replyError(res, "HTTPS port must be between 1024 and 65535.", 400);
+            next.httpsPort = static_cast<uint16_t>(pv.i32());
+        }
+        if (auto pv = body["localPort"]; !pv.isNull()) {
+            if (!pv.isInt() || !isValidNetPort(pv.i32()))
+                return replyError(res, "Local port must be between 1024 and 65535.", 400);
+            if (static_cast<uint16_t>(pv.i32()) != next.localPort) restartRequired = true;
+            next.localPort = static_cast<uint16_t>(pv.i32());
+        }
+        if (auto cv = body["controlServer"]; !cv.isNull()) {
+            if (!cv.isString()) return replyError(res, "Control server must be a URL string.", 400);
+            std::string normalized, normalizeErr;
+            if (!normalizeControlServer(cv.str(), normalized, &normalizeErr))
+                return replyError(res, normalizeErr.empty() ? "Invalid control server URL." : normalizeErr, 400);
+            next.controlServer = normalized;
+        }
+        if (auto cv = body["tailscaleCLI"]; !cv.isNull()) {
+            if (!cv.isString()) return replyError(res, "tailscale CLI must be a path string.", 400);
+            std::string normalized, normalizeErr;
+            if (!normalizeCliPath(cv.str(), normalized, &normalizeErr))
+                return replyError(res, normalizeErr.empty() ? "Invalid tailscale CLI path." : normalizeErr, 400);
+            next.tailscaleCli = normalized;
+        }
+        if (next.httpsPort == next.localPort || next.httpsPort == directPort || next.localPort == directPort) {
+            std::string requirement;
+            directPortRequirement(next.httpsPort, next.localPort, static_cast<uint16_t>(state.port > 0 ? state.port : int(next.localPort)), requirement);
+            return replyError(res, requirement, 409);
+        }
+
+        std::string saveErr;
+        if (!saveNetworkConfig(next, &saveErr))
+            return replyError(res, saveErr.empty() ? "Failed to save network settings." : saveErr, 500);
+        {
+            std::lock_guard lock(mutex);
+            state.network = next;
+            // Re-pointing Serve happens on the next tailnet refresh without a restart.
+            if (state.net.authority.find(':') != std::string::npos) {
+                state.net.authority = state.net.authority.substr(0, state.net.authority.rfind(':')) +
+                                      ":" + std::to_string(next.httpsPort);
+            }
+        }
+        setEffectiveNetworkConfig(next);
+        auto outDoc = MutJsonDoc::object();
+        auto out = outDoc.root();
+        out.set("ok", true).set("restartRequired", restartRequired);
+        writeNetworkStatus(out.addObj("network"), next, directPort, wideToUtf8String(tailscaleExePath()));
+        if (!state.networkWarning.empty()) out.set("networkWarning", state.networkWarning);
+        reply(res, outDoc);
+    });
     if (state.port == 0) state.port = server.bind_to_any_port("127.0.0.1");
     else if (!server.bind_to_port("127.0.0.1", state.port)) state.port = -1;
     if (state.port <= 0) {
@@ -481,6 +571,9 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         return false;
     }
     state.localHost = "127.0.0.1:" + std::to_string(state.port);
+    // The bound loopback port is the port the Serve route proxies to.
+    state.network.localPort = static_cast<uint16_t>(state.port);
+    setEffectiveNetworkConfig(state.network);
     if (!test && directCfg.enabled) {
         std::lock_guard dlock(directServerMutex);
         if (!applyDirectConfigLocked(directCfg, false)) {

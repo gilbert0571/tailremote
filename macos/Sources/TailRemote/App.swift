@@ -125,6 +125,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             },
             localKeyURL: uiTestMode ? nil : LocalKeyStore.defaultURL
         )
+        host.onNetworkSettingsChanged = { [weak self] _, done in
+            Task { [weak self] in
+                await self?.syncTailnetStatus()
+                await MainActor.run { done() }
+            }
+        }
         host.onDirectConfigChanged = { [server] config, done in
             guard let server else { done(nil); return }
             Task {
@@ -274,6 +280,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             await server.setRemoteURL(access.url)
             host.access = access
             host.networkError = access.online ? nil : TSAccess.AccessError.reconnecting.errorDescription
+            host.networkWarning = access.warnings.first
         } catch is CancellationError {
             return isTailnetOnline
         } catch {
@@ -285,6 +292,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             host.access = nil
             host.networkError = error.localizedDescription
+            host.networkWarning = nil
             if logErrors {
                 NSLog("TailRemote Tailscale: %@", error.localizedDescription)
             }

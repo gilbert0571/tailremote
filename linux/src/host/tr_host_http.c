@@ -1,6 +1,7 @@
 #include "tr_host_internal.h"
 #include "tr_settings.h"
 #include "tr_tailscale_proxy_peer.h"
+#include "wol/tr_wol.h"
 
 #include <arpa/inet.h>
 #include <stdio.h>
@@ -187,8 +188,13 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     bool has_pinned = (pinned_val != NULL);
     bool want_pinned = has_pinned ? tr_jv_bool(pinned_val, false) : false;
     uint16_t main_port = host->http ? tailhttp_port(host->http) : host->cfg.port;
+    tr_network_settings_t net;
+    pthread_mutex_lock(&host->mu);
+    net = host->net;
+    pthread_mutex_unlock(&host->mu);
     uint16_t parsed_port = 0;
-    bool port_ok = !has_port || tr_settings_parse_direct_port_jv(port_val, main_port, &parsed_port);
+    bool port_ok = !has_port ||
+                   tr_settings_parse_direct_port_jv(port_val, main_port, &net, &parsed_port);
 
     char manual_tok[65];
     manual_tok[0] = '\0';
@@ -201,9 +207,9 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     tr_json_free(body);
 
     if (!port_ok) {
-        tailhttp_send_error(conn, 400,
-                            "Port must be between 1024 and 65535 (excluding 7443 and 17581).",
-                            NULL, false);
+        char req_msg[192];
+        tr_settings_direct_port_requirement(main_port, &net, req_msg, sizeof(req_msg));
+        tailhttp_send_error(conn, 400, req_msg, NULL, false);
         return;
     }
     if (!manual_tok_ok) {
@@ -364,6 +370,166 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     tr_jb_kv_uint(&jb, "port", port);
     tr_jb_kv_str(&jb, "token", cand_tok);
     tr_jb_kv_bool(&jb, "tokenPinned", next_pinned);
+    tr_jb_obj_end(&jb);
+    size_t jlen = 0;
+    char *json = tr_jb_take(&jb, &jlen);
+    tailhttp_send_json(conn, 200, json, jlen, NULL);
+    free(json);
+}
+
+/* POST /api/network - reconfigure the Tailscale Serve HTTPS port, the loopback
+   listener, the control plane URL (official Tailscale or self-hosted Headscale) and
+   the tailscale CLI path. Local requests only; values land in settings.json. */
+static void handle_network_control(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req) {
+    tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
+    if (!body || !tr_jv_is_obj(body)) {
+        tr_json_free(body);
+        tailhttp_send_error(conn, 400, "Invalid JSON body.", NULL, false);
+        return;
+    }
+
+    pthread_mutex_lock(&host->mu);
+    tr_network_settings_t cur = host->net;
+    uint16_t direct_port = host->direct_port;
+    bool direct_mode = host->cfg.direct_mode;
+    uint16_t bound_port = host->http ? tailhttp_port(host->http) : host->cfg.port;
+    pthread_mutex_unlock(&host->mu);
+
+    tr_network_settings_t next = cur;
+    bool restart_required = false;
+    bool reconnected = false;
+
+    const tr_jv_t *v = tr_jv_get(body, "httpsPort");
+    if (v) {
+        int64_t p = tr_jv_i64(v, 0);
+        if (!tr_network_is_valid_port(p)) {
+            tr_json_free(body);
+            char msg[128];
+            snprintf(msg, sizeof(msg), "HTTPS port must be between %d and %d.",
+                     TR_NET_MIN_PORT, TR_NET_MAX_PORT);
+            tailhttp_send_error(conn, 400, msg, NULL, false);
+            return;
+        }
+        next.https_port = (uint16_t)p;
+    }
+    v = tr_jv_get(body, "localPort");
+    if (v) {
+        int64_t p = tr_jv_i64(v, 0);
+        if (!tr_network_is_valid_port(p)) {
+            tr_json_free(body);
+            char msg[128];
+            snprintf(msg, sizeof(msg), "Local port must be between %d and %d.",
+                     TR_NET_MIN_PORT, TR_NET_MAX_PORT);
+            tailhttp_send_error(conn, 400, msg, NULL, false);
+            return;
+        }
+        if ((uint16_t)p != cur.local_port) restart_required = true;
+        next.local_port = (uint16_t)p;
+    }
+    v = tr_jv_get(body, "controlServer");
+    if (v) {
+        char normalized[TR_NET_MAX_URL_LEN];
+        const char *raw = tr_jv_str(v, "");
+        if (!tr_network_normalize_control_server(raw ? raw : "", normalized, sizeof(normalized))) {
+            tr_json_free(body);
+            tailhttp_send_error(conn, 400,
+                                "Control server must be an http or https URL, for example https://headscale.example.com:8087.",
+                                NULL, false);
+            return;
+        }
+        snprintf(next.control_server, sizeof(next.control_server), "%s", normalized);
+    }
+    v = tr_jv_get(body, "tailscaleCLI");
+    if (v) {
+        char normalized[TR_NET_MAX_CLI_LEN];
+        const char *raw = tr_jv_str(v, "");
+        if (!tr_network_normalize_cli_path(raw ? raw : "", normalized, sizeof(normalized))) {
+            tr_json_free(body);
+            tailhttp_send_error(conn, 400,
+                                "Tailscale CLI path must be an absolute path, for example /usr/local/bin/tailscale.",
+                                NULL, false);
+            return;
+        }
+        snprintf(next.tailscale_cli, sizeof(next.tailscale_cli), "%s", normalized);
+    }
+
+    /* Ports must stay mutually exclusive or the tunnel would proxy to itself. */
+    if (next.https_port == next.local_port ||
+        (!direct_mode && next.local_port == direct_port) ||
+        next.https_port == direct_port) {
+        tr_json_free(body);
+        char msg[192];
+        tr_settings_direct_port_requirement(bound_port, &next, msg, sizeof(msg));
+        tailhttp_send_error(conn, 409, msg, NULL, false);
+        return;
+    }
+
+    bool https_changed = next.https_port != cur.https_port;
+    bool cli_changed = strcmp(next.tailscale_cli, cur.tailscale_cli) != 0;
+
+    if (!tr_network_settings_save(&next)) {
+        tr_json_free(body);
+        tailhttp_send_error(conn, 500, "Failed to save network settings.", NULL, false);
+        return;
+    }
+
+    pthread_mutex_lock(&host->mu);
+    host->net = next;
+    if (https_changed) host->cfg.https_port = next.https_port;
+    pthread_mutex_unlock(&host->mu);
+    /* Wake-on-LAN relays to peers over the Tailscale Serve HTTPS port. */
+    tr_wol_set_peer_https_port(next.https_port);
+
+    if (cli_changed) tr_tailscale_set_cli_path(next.tailscale_cli);
+
+    /* Re-point the Serve route at the new HTTPS port without restarting the host. */
+    if (!direct_mode && (https_changed || cli_changed) && host->serve_owned) {
+        tr_tailscale_serve_stop(cur.https_port);
+        host->serve_started = false;
+        char serr[256] = {0};
+        if (tr_tailscale_serve_start(bound_port, next.https_port, serr, sizeof(serr)) == 0) {
+            host->serve_started = true;
+            reconnected = true;
+        }
+        tr_ts_status_t fresh;
+        if (tr_tailscale_query(&fresh, next.https_port) == 0 || serr[0]) {
+            pthread_mutex_lock(&host->mu);
+            if (serr[0]) snprintf(fresh.error, sizeof(fresh.error), "%s", serr);
+            host->ts = fresh;
+            if (host->ts.url[0]) snprintf(host->url, sizeof(host->url), "%s", host->ts.url);
+            pthread_mutex_unlock(&host->mu);
+        }
+    } else if (https_changed) {
+        tr_ts_status_t fresh;
+        if (tr_tailscale_query(&fresh, next.https_port) == 0) {
+            pthread_mutex_lock(&host->mu);
+            host->ts = fresh;
+            pthread_mutex_unlock(&host->mu);
+        }
+    }
+    tr_host_update_network_warning(host);
+
+    tr_json_free(body);
+
+    tr_jb_t jb;
+    tr_jb_init(&jb, 512);
+    tr_jb_obj_begin(&jb);
+    tr_jb_kv_bool(&jb, "ok", true);
+    tr_jb_kv_bool(&jb, "restartRequired", restart_required);
+    tr_jb_kv_bool(&jb, "reconnected", reconnected);
+    tr_jb_kv_obj_begin(&jb, "network");
+    tr_jb_kv_uint(&jb, "httpsPort", next.https_port);
+    tr_jb_kv_uint(&jb, "localPort", next.local_port);
+    tr_jb_kv_str(&jb, "controlServer", next.control_server);
+    tr_jb_kv_str(&jb, "controlServerDisplay",
+                 next.control_server[0] ? next.control_server : TR_NET_OFFICIAL_CONTROL_SERVER);
+    tr_jb_kv_bool(&jb, "officialControlServer", next.control_server[0] == '\0');
+    tr_jb_kv_str(&jb, "tailscaleCLI", next.tailscale_cli);
+    tr_jb_kv_str(&jb, "tailscaleCLIResolved",
+                 tr_tailscale_cli_path() ? tr_tailscale_cli_path() : "");
+    tr_jb_obj_end(&jb);
+    const char *note = tr_tailscale_cli_note();
+    if (note) tr_jb_kv_str(&jb, "networkWarning", note);
     tr_jb_obj_end(&jb);
     size_t jlen = 0;
     char *json = tr_jb_take(&jb, &jlen);
@@ -573,6 +739,15 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
 
     if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/wake") == 0) {
         tr_host_handle_wake(host, conn, req, is_direct_req, local);
+        return;
+    }
+
+    if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/network") == 0) {
+        if (!local || is_direct_req) {
+            tailhttp_send_error(conn, 403, "Local access required.", NULL, false);
+            return;
+        }
+        handle_network_control(host, conn, req);
         return;
     }
 

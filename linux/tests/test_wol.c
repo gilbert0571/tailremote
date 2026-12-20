@@ -461,7 +461,7 @@ static void check_port_json(const char *json_num, uint16_t host_port, bool expec
     tr_jv_t *doc = tr_json_parse(buf, strlen(buf));
     CHECK(doc != NULL);
     uint16_t out = 0;
-    bool ok = tr_settings_parse_direct_port_jv(tr_jv_get(doc, "port"), host_port, &out);
+    bool ok = tr_settings_parse_direct_port_jv(tr_jv_get(doc, "port"), host_port, NULL, &out);
     CHECK(ok == expect_ok);
     if (expect_ok) CHECK(out == expect_port);
     tr_json_free(doc);
@@ -476,25 +476,43 @@ static void test_settings_persistence(void) {
     snprintf(settings_lock, sizeof(settings_lock), "%s.lock", settings_tmp);
     setenv("TAILREMOTE_SETTINGS_PATH", settings_tmp, 1);
 
-    CHECK(tr_settings_is_valid_direct_port(7444, 7442));
-    CHECK(tr_settings_is_valid_direct_port(8444, 7442));
-    CHECK(!tr_settings_is_valid_direct_port(80, 7442));
-    CHECK(!tr_settings_is_valid_direct_port(7443, 7442));
-    CHECK(!tr_settings_is_valid_direct_port(17581, 7442));
-    CHECK(!tr_settings_is_valid_direct_port(7442, 7442));
+    /* Defaults: Tailscale Serve HTTPS 7443 + loopback listener 7442 are reserved. */
+    CHECK(tr_settings_is_valid_direct_port(8443, 7442, NULL));
+    CHECK(tr_settings_is_valid_direct_port(7444, 7442, NULL));
+    CHECK(tr_settings_is_valid_direct_port(17581, 7442, NULL));
+    CHECK(!tr_settings_is_valid_direct_port(80, 7442, NULL));
+    CHECK(!tr_settings_is_valid_direct_port(1023, 7442, NULL));
+    CHECK(!tr_settings_is_valid_direct_port(65536, 7442, NULL));
+    CHECK(!tr_settings_is_valid_direct_port(7443, 7442, NULL));
+    CHECK(!tr_settings_is_valid_direct_port(7442, 7442, NULL));
+
+    /* Configured network ports replace the reserved set. */
+    tr_network_settings_t net;
+    tr_network_settings_default(&net);
+    CHECK(net.https_port == 7443 && net.local_port == 7442);
+    net.https_port = 9443;
+    net.local_port = 9042;
+    CHECK(tr_settings_is_valid_direct_port(7443, 8443, &net));
+    CHECK(tr_settings_is_valid_direct_port(8444, 8443, &net));
+    CHECK(!tr_settings_is_valid_direct_port(9443, 8443, &net));
+    CHECK(!tr_settings_is_valid_direct_port(9042, 8443, &net));
+    CHECK(!tr_settings_is_valid_direct_port(8443, 8443, &net)); /* the live listener */
+    char req[128];
+    tr_settings_direct_port_requirement(8443, &net, req, sizeof(req));
+    CHECK(strstr(req, "9443") && strstr(req, "9042") && strstr(req, "8443"));
 
     /* Exact JSON port validation: reject fractional, int64-truncating, non-numeric */
-    check_port_json("7444", 7442, true, 7444);
-    check_port_json("8444.0", 7442, true, 8444);
-    check_port_json("7444.5", 7442, false, 0);
-    check_port_json("4294974740", 7442, false, 0); /* (1<<32) + 7444 */
+    check_port_json("8443", 7442, true, 8443);
+    check_port_json("8443.0", 7442, true, 8443);
+    check_port_json("8443.5", 7442, false, 0);
+    check_port_json("4294975739", 7442, false, 0); /* (1<<32) + 8443 */
     check_port_json("1e20", 7442, false, 0);
-    check_port_json("-7444", 7442, false, 0);
-    check_port_json("\"7444\"", 7442, false, 0);
+    check_port_json("-8443", 7442, false, 0);
+    check_port_json("\"8443\"", 7442, false, 0);
     check_port_json("true", 7442, false, 0);
     check_port_json("7443", 7442, false, 0);
-    check_port_json("17581", 7442, false, 0);
     check_port_json("7442", 7442, false, 0);
+    check_port_json("17581", 7442, true, 17581);
 
     tr_direct_settings_t ds;
     memset(&ds, 0, sizeof(ds));
@@ -586,11 +604,115 @@ static void test_settings_persistence(void) {
     tr_settings_load_direct(&loaded);
     CHECK(loaded.enabled == true && loaded.port == 8444);
 
-    /* Corrupted fractional/overflow port in settings.json falls back to default 8444 */
+    /* Corrupted fractional/overflow port in settings.json falls back to the default port */
     const char *bad_port_json = "{\"directNetwork\":{\"enabled\":true,\"port\":4294974740,\"token\":\"abc\"}}";
     CHECK(tr_settings_write_atomic_0600(settings_tmp, bad_port_json, strlen(bad_port_json)));
     tr_settings_load_direct(&loaded);
     CHECK(loaded.enabled == true && loaded.port == TR_DIRECT_DEFAULT_PORT);
+
+    unlink(settings_tmp);
+    unlink(settings_lock);
+    rmdir(settings_dir);
+    unsetenv("TAILREMOTE_SETTINGS_PATH");
+}
+
+
+static char *read_file_text(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    static char buf[65536];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    return buf;
+}
+
+static void test_network_settings(void) {
+    char settings_dir[128];
+    char settings_tmp[160];
+    char settings_lock[192];
+    snprintf(settings_dir, sizeof(settings_dir), "/tmp/tr_test_net_%ld", (long)getpid());
+    snprintf(settings_tmp, sizeof(settings_tmp), "%s/settings.json", settings_dir);
+    snprintf(settings_lock, sizeof(settings_lock), "%s.lock", settings_tmp);
+    setenv("TAILREMOTE_SETTINGS_PATH", settings_tmp, 1);
+
+    /* Control server URL normalization */
+    char url[TR_NET_MAX_URL_LEN];
+    CHECK(tr_network_normalize_control_server("", url, sizeof(url)) && url[0] == '\0');
+    CHECK(tr_network_normalize_control_server("  https://head.example.com:8087/  ", url, sizeof(url)) &&
+          strcmp(url, "https://head.example.com:8087") == 0);
+    CHECK(tr_network_normalize_control_server("http://192.168.1.5:8443", url, sizeof(url)) &&
+          strcmp(url, "http://192.168.1.5:8443") == 0);
+    CHECK(tr_network_normalize_control_server("https://[fd7a:115c:a1e0::9]:8443/h", url, sizeof(url)) &&
+          strcmp(url, "https://[fd7a:115c:a1e0::9]:8443/h") == 0);
+    CHECK(!tr_network_normalize_control_server("head.example.com", url, sizeof(url)));
+    CHECK(!tr_network_normalize_control_server("ftp://head.example.com", url, sizeof(url)));
+    CHECK(!tr_network_normalize_control_server("https://user:pw@head.example.com", url, sizeof(url)));
+    CHECK(!tr_network_normalize_control_server("https://head.example.com/?a=b", url, sizeof(url)));
+    CHECK(!tr_network_normalize_control_server("https://head.example.com:0", url, sizeof(url)));
+    CHECK(!tr_network_normalize_control_server("https://head.example.com:99999", url, sizeof(url)));
+    CHECK(!tr_network_normalize_control_server("https://head.example.com x", url, sizeof(url)));
+
+    /* tailscale CLI path normalization */
+    char path[TR_NET_MAX_CLI_LEN];
+    CHECK(tr_network_normalize_cli_path("", path, sizeof(path)) && path[0] == '\0');
+    CHECK(tr_network_normalize_cli_path("  /usr/sbin/tailscale ", path, sizeof(path)) &&
+          strcmp(path, "/usr/sbin/tailscale") == 0);
+    CHECK(tr_network_normalize_cli_path("/opt//a/./b", path, sizeof(path)) &&
+          strcmp(path, "/opt/a/b") == 0);
+    CHECK(tr_network_normalize_cli_path("/opt/x/../y", path, sizeof(path)) &&
+          strcmp(path, "/opt/y") == 0);
+    CHECK(!tr_network_normalize_cli_path("tailscale", path, sizeof(path)));
+
+    /* Defaults + explicit save/load round-trip */
+    tr_network_settings_t net;
+    tr_network_settings_default(&net);
+    CHECK(net.https_port == TR_NET_DEFAULT_HTTPS_PORT && net.local_port == TR_NET_DEFAULT_LOCAL_PORT);
+    CHECK(net.control_server[0] == '\0' && net.tailscale_cli[0] == '\0');
+
+    tr_network_settings_t set;
+    tr_network_settings_default(&set);
+    set.https_port = 9443;
+    set.local_port = 9042;
+    snprintf(set.control_server, sizeof(set.control_server), "https://head.example.com:8087");
+    snprintf(set.tailscale_cli, sizeof(set.tailscale_cli), "/opt/tailscale/bin/tailscale");
+    CHECK(tr_network_settings_save(&set));
+
+    tr_network_settings_t got;
+    tr_network_settings_load(&got);
+    CHECK(got.https_port == 9443);
+    CHECK(got.local_port == 9042);
+    CHECK(strcmp(got.control_server, "https://head.example.com:8087") == 0);
+    CHECK(strcmp(got.tailscale_cli, "/opt/tailscale/bin/tailscale") == 0);
+
+    /* Unknown keys must survive every save path. */
+    {
+        FILE *f = fopen(settings_tmp, "wb");
+        CHECK(f != NULL);
+        fputs("{\"customKey\":\"keepme\",\"nested\":{\"a\":[1,2,3]},\"network\":{\"httpsPort\":9443}}",
+              f);
+        fclose(f);
+    }
+    tr_direct_settings_t ds;
+    memset(&ds, 0, sizeof(ds));
+    ds.enabled = true;
+    ds.port = 8443;
+    snprintf(ds.token, sizeof(ds.token), "ABCDEF123456");
+    ds.token_pinned = true;
+    CHECK(tr_settings_save_direct(&ds));
+    CHECK(tr_settings_save_share_tab_is_direct(true));
+    const char *text = read_file_text(settings_tmp);
+    CHECK(text != NULL && strstr(text, "\"customKey\":\"keepme\""));
+    CHECK(text != NULL && strstr(text, "\"nested\""));
+    CHECK(text != NULL && strstr(text, "\"httpsPort\":9443"));
+    CHECK(text != NULL && strstr(text, "\"tokenPinned\":true"));
+
+    tr_direct_settings_t back;
+    tr_settings_load_direct(&back);
+    CHECK(back.enabled && back.port == 8443 && back.token_pinned);
+    CHECK(strcmp(back.token, "ABCDEF123456") == 0);
+    /* A saved direct port that collides with the configured https port falls back. */
+    CHECK(!tr_settings_is_valid_direct_port(9443, 7442, &got));
 
     unlink(settings_tmp);
     unlink(settings_lock);
@@ -606,6 +728,7 @@ int main(void) {
     test_cidr_and_relay_and_cache();
     test_manual_tokens();
     test_settings_persistence();
+    test_network_settings();
     printf("test_wol: all assertions passed\n");
     return 0;
 }

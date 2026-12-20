@@ -1,11 +1,13 @@
 #include "tr_settings.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/file.h>
 #ifdef __linux__
 #include <sys/random.h>
@@ -243,14 +245,229 @@ bool tr_settings_normalized_manual_token(const char *candidate, char *out, size_
     return true;
 }
 
-bool tr_settings_is_valid_direct_port(int port, uint16_t host_port) {
-    if (port < 1024 || port > 65535) return false;
-    if (port == 7443 || port == 17581) return false;
-    if (host_port != 0 && port == (int)host_port) return false;
+/* ---------------------------------------------------------------------------
+ * Network settings (Tailscale Serve HTTPS port, local listener, control plane,
+ * tailscale CLI path). Mirrors NetworkSettings.swift so a settings.json written
+ * by one platform is readable by the others.
+ * ------------------------------------------------------------------------- */
+
+void tr_network_settings_default(tr_network_settings_t *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->https_port = TR_NET_DEFAULT_HTTPS_PORT;
+    out->local_port = TR_NET_DEFAULT_LOCAL_PORT;
+}
+
+bool tr_network_is_valid_port(int64_t port) {
+    return port >= TR_NET_MIN_PORT && port <= TR_NET_MAX_PORT;
+}
+
+static void trim_ascii_ws(const char *in, char *out, size_t cap) {
+    const char *start = in;
+    while (*start && isspace((unsigned char)*start)) ++start;
+    size_t n = strlen(start);
+    while (n > 0 && isspace((unsigned char)start[n - 1])) --n;
+    if (n > cap - 1) n = cap - 1;
+    memcpy(out, start, n);
+    out[n] = '\0';
+}
+
+static bool parse_port_digits(const char *s, size_t n) {
+    if (n == 0 || n > 5) return false;
+    long v = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (s[i] < '0' || s[i] > '9') return false;
+        v = v * 10 + (s[i] - '0');
+    }
+    return v >= 1 && v <= 65535;
+}
+
+bool tr_network_normalize_control_server(const char *in, char *out, size_t cap) {
+    if (!in || !out || cap < 8) return false;
+    if (strlen(in) >= TR_NET_MAX_URL_LEN) return false;
+    char trimmed[TR_NET_MAX_URL_LEN];
+    trim_ascii_ws(in, trimmed, sizeof(trimmed));
+    if (!trimmed[0]) {
+        out[0] = '\0';
+        return true;
+    }
+    const char *sep = strstr(trimmed, "://");
+    if (!sep) return false;
+    size_t scheme_len = (size_t)(sep - trimmed);
+    const char *scheme = NULL;
+    if (scheme_len == 5 && strncasecmp(trimmed, "https", 5) == 0) scheme = "https";
+    else if (scheme_len == 4 && strncasecmp(trimmed, "http", 4) == 0) scheme = "http";
+    else return false;
+
+    const char *rest = sep + 3;
+    if (!rest[0] || strstr(rest, "://")) return false;
+    /* Reject credentials, query strings, fragments, spaces and any other junk:
+       the value is interpolated into CLI arguments and log lines. */
+    for (const unsigned char *p = (const unsigned char *)rest; *p; ++p) {
+        unsigned char c = *p;
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                  c == '-' || c == '.' || c == '_' || c == ':' || c == '/' || c == '[' || c == ']';
+        if (!ok) return false;
+    }
+    const char *slash = strchr(rest, '/');
+    size_t host_len = slash ? (size_t)(slash - rest) : strlen(rest);
+    if (host_len == 0) return false;
+    int in_brackets = 0;
+    const char *port_colon = NULL;
+    for (size_t i = 0; i < host_len; ++i) {
+        char c = rest[i];
+        if (c == '[') {
+            if (in_brackets) return false;
+            in_brackets = 1;
+            continue;
+        }
+        if (c == ']') {
+            if (!in_brackets) return false;
+            in_brackets = 0;
+            port_colon = NULL;
+            continue;
+        }
+        if (c == ':' && !in_brackets) port_colon = &rest[i];
+    }
+    if (in_brackets) return false;
+    if (port_colon && !parse_port_digits(port_colon + 1, host_len - (size_t)(port_colon - rest) - 1)) {
+        return false;
+    }
+
+    char normalized[TR_NET_MAX_URL_LEN];
+    int n = snprintf(normalized, sizeof(normalized), "%s://%s", scheme, rest);
+    if (n <= 0 || (size_t)n >= sizeof(normalized)) return false;
+    size_t len = (size_t)n;
+    while (len > 0 && normalized[len - 1] == '/') --len;
+    normalized[len] = '\0';
+    if (len + 1 > cap) return false;
+    memcpy(out, normalized, len + 1);
     return true;
 }
 
-bool tr_settings_parse_direct_port_jv(const tr_jv_t *v, uint16_t host_port, uint16_t *port_out) {
+/* Lexical standardization (no filesystem access), matching URL/`standardizedFileURL`
+   behaviour: collapses repeated slashes, drops '.' and resolves '..' segments. */
+static bool standardize_path_lexically(const char *in, char *out, size_t cap) {
+    char work[TR_NET_MAX_CLI_LEN];
+    size_t in_len = strlen(in);
+    if (in_len == 0 || in_len >= sizeof(work)) return false;
+    memcpy(work, in, in_len + 1);
+
+    char *segments[128];
+    size_t count = 0;
+    char *save = NULL;
+    for (char *tok = strtok_r(work, "/", &save); tok; tok = strtok_r(NULL, "/", &save)) {
+        if (strcmp(tok, ".") == 0) continue;
+        if (strcmp(tok, "..") == 0) {
+            if (count > 0) --count;
+            continue;
+        }
+        if (count >= sizeof(segments) / sizeof(segments[0])) return false;
+        segments[count++] = tok;
+    }
+
+    char joined[TR_NET_MAX_CLI_LEN];
+    joined[0] = '\0';
+    size_t pos = 0;
+    if (count == 0) {
+        snprintf(joined, sizeof(joined), "/");
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            int r = snprintf(joined + pos, sizeof(joined) - pos, "/%s", segments[i]);
+            if (r < 0 || (size_t)r >= sizeof(joined) - pos) return false;
+            pos += (size_t)r;
+        }
+    }
+    if (pos + 1 > cap) return false;
+    memcpy(out, joined, pos + 1);
+    return true;
+}
+
+bool tr_network_normalize_cli_path(const char *in, char *out, size_t cap) {
+    if (!in || !out || cap < 2) return false;
+    if (strlen(in) >= TR_NET_MAX_CLI_LEN) return false;
+    char trimmed[TR_NET_MAX_CLI_LEN];
+    trim_ascii_ws(in, trimmed, sizeof(trimmed));
+    if (!trimmed[0]) {
+        out[0] = '\0';
+        return true;
+    }
+    if (trimmed[0] != '/') return false;
+    return standardize_path_lexically(trimmed, out, cap);
+}
+
+/* Ports the Direct Network listener may never occupy: the configured Tailscale Serve
+   HTTPS port, the configured local HTTP port, and the live main listener port. All
+   three are user-configurable, so nothing here is hard-coded any more. */
+static size_t reserved_direct_ports(uint16_t out[3], uint16_t host_port,
+                                    const tr_network_settings_t *net) {
+    uint16_t https = (net && net->https_port) ? net->https_port : TR_NET_DEFAULT_HTTPS_PORT;
+    uint16_t local = (net && net->local_port) ? net->local_port : TR_NET_DEFAULT_LOCAL_PORT;
+    uint16_t candidates[3] = { https, local, host_port };
+    size_t n = 0;
+    for (size_t i = 0; i < 3; ++i) {
+        uint16_t p = candidates[i];
+        if (p == 0) continue;
+        bool dup = false;
+        for (size_t j = 0; j < n; ++j) {
+            if (out[j] == p) { dup = true; break; }
+        }
+        if (!dup) out[n++] = p;
+    }
+    return n;
+}
+
+void tr_settings_direct_port_requirement(uint16_t host_port, const tr_network_settings_t *net,
+                                         char *out, size_t cap) {
+    uint16_t reserved[3];
+    size_t n = reserved_direct_ports(reserved, host_port, net);
+    char list[64];
+    size_t pos = 0;
+    list[0] = '\0';
+    for (size_t i = 0; i < n; ++i) {
+        int r = snprintf(list + pos, sizeof(list) - pos, "%s%u", i ? ", " : "", (unsigned)reserved[i]);
+        if (r < 0 || (size_t)r >= sizeof(list) - pos) break;
+        pos += (size_t)r;
+    }
+    if (n > 0) {
+        snprintf(out, cap, "Port must be between %d and %d (excluding %s).",
+                 TR_NET_MIN_PORT, TR_NET_MAX_PORT, list);
+    } else {
+        snprintf(out, cap, "Port must be between %d and %d.", TR_NET_MIN_PORT, TR_NET_MAX_PORT);
+    }
+}
+
+void tr_settings_direct_port_requirement_short(uint16_t host_port, const tr_network_settings_t *net,
+                                               char *out, size_t cap) {
+    uint16_t reserved[3];
+    size_t n = reserved_direct_ports(reserved, host_port, net);
+    char list[48];
+    size_t pos = 0;
+    list[0] = '\0';
+    for (size_t i = 0; i < n; ++i) {
+        int r = snprintf(list + pos, sizeof(list) - pos, "%s%u", i ? "/" : "", (unsigned)reserved[i]);
+        if (r < 0 || (size_t)r >= sizeof(list) - pos) break;
+        pos += (size_t)r;
+    }
+    if (n > 0) {
+        snprintf(out, cap, "Port must be %d-%d (not %s)", TR_NET_MIN_PORT, TR_NET_MAX_PORT, list);
+    } else {
+        snprintf(out, cap, "Port must be %d-%d", TR_NET_MIN_PORT, TR_NET_MAX_PORT);
+    }
+}
+
+bool tr_settings_is_valid_direct_port(int port, uint16_t host_port, const tr_network_settings_t *net) {
+    if (!tr_network_is_valid_port(port)) return false;
+    uint16_t reserved[3];
+    size_t n = reserved_direct_ports(reserved, host_port, net);
+    for (size_t i = 0; i < n; ++i) {
+        if (port == (int)reserved[i]) return false;
+    }
+    return true;
+}
+
+bool tr_settings_parse_direct_port_jv(const tr_jv_t *v, uint16_t host_port,
+                                      const tr_network_settings_t *net, uint16_t *port_out) {
     if (!v || v->type != TR_JV_NUMBER) return false;
     int64_t p = 0;
     if (v->u.num.is_int) {
@@ -262,8 +479,8 @@ bool tr_settings_parse_direct_port_jv(const tr_jv_t *v, uint16_t host_port, uint
         if ((double)di != d) return false;
         p = di;
     }
-    if (p < 1024 || p > 65535) return false;
-    if (!tr_settings_is_valid_direct_port((int)p, host_port)) return false;
+    if (!tr_network_is_valid_port(p)) return false;
+    if (!tr_settings_is_valid_direct_port((int)p, host_port, net)) return false;
     if (port_out) *port_out = (uint16_t)p;
     return true;
 }
@@ -313,7 +530,10 @@ static tr_jv_t *read_settings_doc(void) {
     return root;
 }
 
-static void parse_direct_from_doc(const tr_jv_t *root, tr_direct_settings_t *out) {
+static void parse_network_from_doc(const tr_jv_t *root, tr_network_settings_t *out);
+
+static void parse_direct_from_doc(const tr_jv_t *root, const tr_network_settings_t *net,
+                                tr_direct_settings_t *out) {
     memset(out, 0, sizeof(*out));
     out->enabled = false;
     out->port = TR_DIRECT_DEFAULT_PORT;
@@ -323,7 +543,7 @@ static void parse_direct_from_doc(const tr_jv_t *root, tr_direct_settings_t *out
     if (!tr_jv_is_obj(dn)) return;
     out->enabled = tr_jv_bool(tr_jv_get(dn, "enabled"), false);
     uint16_t p = TR_DIRECT_DEFAULT_PORT;
-    if (tr_settings_parse_direct_port_jv(tr_jv_get(dn, "port"), 0, &p)) {
+    if (tr_settings_parse_direct_port_jv(tr_jv_get(dn, "port"), 0, net, &p)) {
         out->port = p;
     }
     const char *tok = tr_jv_str(tr_jv_get(dn, "token"), NULL);
@@ -339,18 +559,103 @@ static bool parse_share_tab_from_doc(const tr_jv_t *root) {
     return (tab && strcmp(tab, "direct") == 0);
 }
 
+static void parse_network_from_doc(const tr_jv_t *root, tr_network_settings_t *out) {
+    tr_network_settings_default(out);
+    if (!root) return;
+
+    const tr_jv_t *net = tr_jv_get(root, "network");
+    if (!tr_jv_is_obj(net)) return;
+
+    int64_t hp = tr_jv_i64(tr_jv_get(net, "httpsPort"), 0);
+    if (hp > 0 && tr_network_is_valid_port(hp)) out->https_port = (uint16_t)hp;
+    int64_t lp = tr_jv_i64(tr_jv_get(net, "localPort"), 0);
+    if (lp > 0 && tr_network_is_valid_port(lp)) out->local_port = (uint16_t)lp;
+
+    const char *cs = tr_jv_str(tr_jv_get(net, "controlServer"), NULL);
+    if (cs && cs[0]) {
+        char normalized[TR_NET_MAX_URL_LEN];
+        if (tr_network_normalize_control_server(cs, normalized, sizeof(normalized))) {
+            snprintf(out->control_server, sizeof(out->control_server), "%s", normalized);
+        }
+    }
+    const char *cli = tr_jv_str(tr_jv_get(net, "tailscaleCLI"), NULL);
+    if (cli && cli[0]) {
+        char normalized[TR_NET_MAX_CLI_LEN];
+        if (tr_network_normalize_cli_path(cli, normalized, sizeof(normalized))) {
+            snprintf(out->tailscale_cli, sizeof(out->tailscale_cli), "%s", normalized);
+        }
+    }
+}
+
+static void apply_network_env_overrides(tr_network_settings_t *out) {
+    if (!out) return;
+    const char *raw = getenv("TAILREMOTE_HTTPS_PORT");
+    if (raw && raw[0]) {
+        char *end = NULL;
+        long v = strtol(raw, &end, 10);
+        if (end && *end == '\0' && tr_network_is_valid_port((int)v)) out->https_port = (uint16_t)v;
+    }
+    raw = getenv("TAILREMOTE_LOCAL_PORT");
+    if (raw && raw[0]) {
+        char *end = NULL;
+        long v = strtol(raw, &end, 10);
+        if (end && *end == '\0' && tr_network_is_valid_port((int)v)) out->local_port = (uint16_t)v;
+    }
+    raw = getenv("TAILREMOTE_CONTROL_SERVER");
+    if (raw && raw[0]) {
+        char normalized[TR_NET_MAX_URL_LEN];
+        if (tr_network_normalize_control_server(raw, normalized, sizeof(normalized))) {
+            snprintf(out->control_server, sizeof(out->control_server), "%s", normalized);
+        }
+    }
+    raw = getenv("TAILREMOTE_TAILSCALE_CLI");
+    if (raw && raw[0]) {
+        char normalized[TR_NET_MAX_CLI_LEN];
+        if (tr_network_normalize_cli_path(raw, normalized, sizeof(normalized))) {
+            snprintf(out->tailscale_cli, sizeof(out->tailscale_cli), "%s", normalized);
+        }
+    }
+}
+
+/* Rewrite the settings document while keeping every section this build does not
+   understand, so newer keys written by another platform are never lost. */
 static bool write_settings_state_locked(const char *path,
                                         const tr_direct_settings_t *dn,
-                                        bool share_tab_direct) {
+                                        bool share_tab_direct,
+                                        const tr_network_settings_t *net,
+                                        const tr_jv_t *root) {
     tr_jb_t jb;
-    tr_jb_init(&jb, 256);
+    tr_jb_init(&jb, 512);
     tr_jb_obj_begin(&jb);
+
+    if (tr_jv_is_obj(root)) {
+        for (size_t i = 0; i < root->u.obj.count; ++i) {
+            const char *key = root->u.obj.pairs[i].key;
+            if (!key) continue;
+            if (strcmp(key, "directNetwork") == 0 || strcmp(key, "network") == 0 ||
+                strcmp(key, "shareTab") == 0) {
+                continue;
+            }
+            tr_jb_kv_value(&jb, key, root->u.obj.pairs[i].val);
+        }
+    }
+
     tr_jb_kv_obj_begin(&jb, "directNetwork");
     tr_jb_kv_bool(&jb, "enabled", dn->enabled);
     tr_jb_kv_uint(&jb, "port", dn->port ? dn->port : TR_DIRECT_DEFAULT_PORT);
     tr_jb_kv_str(&jb, "token", dn->token);
     tr_jb_kv_bool(&jb, "tokenPinned", dn->token_pinned);
     tr_jb_obj_end(&jb);
+
+    if (net) {
+        tr_jb_kv_obj_begin(&jb, "network");
+        tr_jb_kv_uint(&jb, "httpsPort", net->https_port ? net->https_port : TR_NET_DEFAULT_HTTPS_PORT);
+        tr_jb_kv_uint(&jb, "localPort", net->local_port ? net->local_port : TR_NET_DEFAULT_LOCAL_PORT);
+        tr_jb_kv_str(&jb, "controlServer", net->control_server);
+        tr_jb_kv_str(&jb, "tailscaleCLI", net->tailscale_cli);
+        tr_jb_obj_end(&jb);
+    }
+
     tr_jb_kv_str(&jb, "shareTab", share_tab_direct ? "direct" : "tailscale");
     tr_jb_obj_end(&jb);
 
@@ -365,7 +670,9 @@ static bool write_settings_state_locked(const char *path,
 void tr_settings_load_direct(tr_direct_settings_t *out) {
     if (!out) return;
     tr_jv_t *root = read_settings_doc();
-    parse_direct_from_doc(root, out);
+    tr_network_settings_t net;
+    parse_network_from_doc(root, &net);
+    parse_direct_from_doc(root, &net, out);
     tr_json_free(root);
 }
 
@@ -377,8 +684,36 @@ bool tr_settings_save_direct(const tr_direct_settings_t *cfg) {
     if (lock_fd < 0) return false;
     tr_jv_t *root = read_settings_doc();
     bool share_tab_direct = parse_share_tab_from_doc(root);
+    tr_network_settings_t net;
+    parse_network_from_doc(root, &net);
+    bool ok = write_settings_state_locked(path, cfg, share_tab_direct, &net, root);
     tr_json_free(root);
-    bool ok = write_settings_state_locked(path, cfg, share_tab_direct);
+    tr_settings_lock_release(lock_fd);
+    return ok;
+}
+
+void tr_network_settings_load(tr_network_settings_t *out) {
+    if (!out) return;
+    tr_jv_t *root = read_settings_doc();
+    parse_network_from_doc(root, out);
+    tr_json_free(root);
+    apply_network_env_overrides(out);
+}
+
+bool tr_network_settings_save(const tr_network_settings_t *cfg) {
+    if (!cfg) return false;
+    char path[PATH_MAX];
+    if (!tr_settings_path(path, sizeof(path))) return false;
+    int lock_fd = tr_settings_lock_acquire(path);
+    if (lock_fd < 0) return false;
+    tr_jv_t *root = read_settings_doc();
+    tr_network_settings_t old_net;
+    parse_network_from_doc(root, &old_net);
+    tr_direct_settings_t dn;
+    parse_direct_from_doc(root, &old_net, &dn);
+    bool share_tab_direct = parse_share_tab_from_doc(root);
+    bool ok = write_settings_state_locked(path, &dn, share_tab_direct, cfg, root);
+    tr_json_free(root);
     tr_settings_lock_release(lock_fd);
     return ok;
 }
@@ -506,10 +841,12 @@ bool tr_settings_save_share_tab_is_direct(bool is_direct) {
     int lock_fd = tr_settings_lock_acquire(path);
     if (lock_fd < 0) return false;
     tr_jv_t *root = read_settings_doc();
+    tr_network_settings_t net;
+    parse_network_from_doc(root, &net);
     tr_direct_settings_t dn;
-    parse_direct_from_doc(root, &dn);
+    parse_direct_from_doc(root, &net, &dn);
+    bool ok = write_settings_state_locked(path, &dn, is_direct, &net, root);
     tr_json_free(root);
-    bool ok = write_settings_state_locked(path, &dn, is_direct);
     tr_settings_lock_release(lock_fd);
     return ok;
 }

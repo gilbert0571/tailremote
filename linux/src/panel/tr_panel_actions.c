@@ -287,12 +287,16 @@ static void action_start_port_edit(tr_wl_panel_t *p) {
 
 void tr_panel_action_commit_port_edit(tr_wl_panel_t *p) {
     if (!p->state.port_editing) return;
+    tr_network_settings_t net;
+    tr_network_settings_load(&net);
     char *end = NULL;
     long val = strtol(p->state.port_buf, &end, 10);
     if (!p->state.port_buf[0] || !end || *end != '\0' ||
-        !tr_settings_is_valid_direct_port((int)val, p->state.host_port)) {
+        !tr_settings_is_valid_direct_port((int)val, p->state.host_port, &net)) {
         p->state.port_err = true;
-        tr_panel_show_toast(p, "Port must be 1024-65535 (not 7443/17581)", 2400);
+        char msg[128];
+        tr_settings_direct_port_requirement_short(p->state.host_port, &net, msg, sizeof(msg));
+        tr_panel_show_toast(p, msg, 2400);
         return;
     }
     uint16_t cur = p->state.direct_port ? p->state.direct_port : TR_DIRECT_DEFAULT_PORT;

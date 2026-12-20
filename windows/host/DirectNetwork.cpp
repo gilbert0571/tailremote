@@ -87,8 +87,21 @@ int directInterfaceRank(const DirectInterface& item, uint32_t ifType, bool isHar
     return 6;
 }
 
+bool isValidDirectPort(int port, uint16_t httpsPort, uint16_t localPort, uint16_t hostPort) {
+    if (port < int(kNetMinPort) || port > kNetMaxPort) return false;
+    const uint16_t reserved[3] = {
+        httpsPort ? httpsPort : kNetDefaultHttpsPort,
+        localPort ? localPort : kNetDefaultLocalPort,
+        hostPort,
+    };
+    for (uint16_t r : reserved) {
+        if (r != 0 && port == int(r)) return false;
+    }
+    return true;
+}
+
 bool isValidDirectPort(int port) {
-    return port >= 1024 && port <= 65535 && port != 7443 && port != 17581;
+    return isValidDirectPort(port, kNetDefaultHttpsPort, kNetDefaultLocalPort, 0);
 }
 
 static constexpr char kCrockfordAlphabet[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -188,18 +201,21 @@ bool constantTimeEqual(std::string_view a, std::string_view b) {
     return diff == 0;
 }
 
-DirectConfig loadDirectConfig() {
+DirectConfig loadDirectConfig(const NetworkConfig& net) {
     DirectConfig cfg;
     auto doc = settings::read();
     auto sub = doc["directNetwork"];
     if (!sub.isObject()) return cfg;
     cfg.enabled = sub.boolean("enabled", false);
     int port = sub.i32("port", int(DirectConfig::kDefaultPort));
-    cfg.port = isValidDirectPort(port) ? static_cast<uint16_t>(port) : DirectConfig::kDefaultPort;
+    cfg.port = isValidDirectPort(port, net.httpsPort, net.localPort, 0)
+                   ? static_cast<uint16_t>(port) : DirectConfig::kDefaultPort;
     cfg.token = sub.str("token");
     cfg.tokenPinned = sub.boolean("tokenPinned", false);
     return cfg;
 }
+
+DirectConfig loadDirectConfig() { return loadDirectConfig(NetworkConfig{}); }
 
 bool saveDirectConfig(const DirectConfig& cfg, std::string* err) {
     return settings::update([&](MutJsonVal root) {

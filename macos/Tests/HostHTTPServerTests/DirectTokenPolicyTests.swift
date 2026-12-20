@@ -25,13 +25,13 @@ final class DirectTokenPolicyTests: XCTestCase {
 
     // MARK: - Default listening port
 
-    func testDirectNetworkDefaultsToPort8444() throws {
-        XCTAssertEqual(DirectNetworkConfig.defaultPort, 8444)
-        XCTAssertEqual(DirectNetworkConfig().port, 8444)
-        XCTAssertEqual(SettingsStore.loadDirectNetwork(from: settingsFile).port, 8444)
+    func testDirectNetworkDefaultsToPort8443() throws {
+        XCTAssertEqual(DirectNetworkConfig.defaultPort, 8443)
+        XCTAssertEqual(DirectNetworkConfig().port, 8443)
+        XCTAssertEqual(SettingsStore.loadDirectNetwork(from: settingsFile).port, 8443)
 
         let url = DirectNetwork.shareURL(ip: "192.168.1.10", port: DirectNetworkConfig.defaultPort, token: "A3K9M7")
-        XCTAssertTrue(url.hasSuffix(":8444/t/A3K9M7"), url)
+        XCTAssertTrue(url.hasSuffix(":8443/t/A3K9M7"), url)
     }
 
     // MARK: - Pinned token persistence

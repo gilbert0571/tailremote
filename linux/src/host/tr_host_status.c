@@ -145,6 +145,22 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
         tr_jb_obj_end(&jb);
     }
 
+    if (local) {
+        const char *cli = tr_tailscale_cli_path();
+        tr_jb_kv_obj_begin(&jb, "network");
+        tr_jb_kv_uint(&jb, "httpsPort", host->net.https_port ? host->net.https_port : TR_NET_DEFAULT_HTTPS_PORT);
+        tr_jb_kv_uint(&jb, "localPort", host->net.local_port ? host->net.local_port : TR_NET_DEFAULT_LOCAL_PORT);
+        tr_jb_kv_uint(&jb, "directPort", host->direct_port ? host->direct_port : TR_DIRECT_DEFAULT_PORT);
+        tr_jb_kv_str(&jb, "controlServer", host->net.control_server);
+        tr_jb_kv_str(&jb, "controlServerDisplay",
+                     host->net.control_server[0] ? host->net.control_server : TR_NET_OFFICIAL_CONTROL_SERVER);
+        tr_jb_kv_bool(&jb, "officialControlServer", host->net.control_server[0] == '\0');
+        tr_jb_kv_str(&jb, "tailscaleCLI", host->net.tailscale_cli);
+        tr_jb_kv_str(&jb, "tailscaleCLIResolved", cli ? cli : "");
+        tr_jb_obj_end(&jb);
+    }
+    if (host->network_warning[0]) tr_jb_kv_str(&jb, "networkWarning", host->network_warning);
+
     if (host->omarchy.detected) {
         tr_jb_kv_obj_begin(&jb, "omarchy");
         tr_jb_kv_str(&jb, "theme", host->omarchy.theme_name);

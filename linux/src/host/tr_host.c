@@ -1,6 +1,7 @@
 #include "tr_host_internal.h"
 #include "tr_serve_error_log.h"
 #include "tr_settings.h"
+#include "wol/tr_wol.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -475,14 +476,39 @@ static void *reaper_thread_main(void *arg) {
     return NULL;
 }
 
+/* Surfaced through /api/status so a rejected tailscale CLI override, or a control
+   plane that needs attention, is visible without reading logs. */
+void tr_host_update_network_warning(tr_host_t *host) {
+    if (!host) return;
+    const char *note = tr_tailscale_cli_note();
+    pthread_mutex_lock(&host->mu);
+    if (note) snprintf(host->network_warning, sizeof(host->network_warning), "%s", note);
+    else host->network_warning[0] = '\0';
+    pthread_mutex_unlock(&host->mu);
+}
+
 tr_host_t *tr_host_create(const tr_host_config_t *cfg) {
     if (!cfg) return NULL;
     tr_host_t *host = (tr_host_t *)calloc(1, sizeof(*host));
     if (!host) return NULL;
 
     host->cfg = *cfg;
-    if (host->cfg.https_port == 0) host->cfg.https_port = TR_TS_DEFAULT_HTTPS_PORT;
-    if (host->cfg.port == 0) host->cfg.port = 7442;
+
+    /* Network layout (Tailscale Serve HTTPS port + loopback listener) comes from the
+       shared settings document; explicit CLI/host config still wins over it. */
+    tr_network_settings_t net;
+    tr_network_settings_load(&net);
+    if (host->cfg.https_port == 0) {
+        host->cfg.https_port = net.https_port ? net.https_port : TR_TS_DEFAULT_HTTPS_PORT;
+    }
+    if (host->cfg.port == 0) {
+        host->cfg.port = net.local_port ? net.local_port : TR_NET_DEFAULT_LOCAL_PORT;
+    }
+    net.https_port = host->cfg.https_port;
+    net.local_port = host->cfg.port;
+    host->net = net;
+    tr_tailscale_set_cli_path(net.tailscale_cli);
+    tr_wol_set_peer_https_port(net.https_port);
 
     if (cfg->web_dir && cfg->web_dir[0]) {
         snprintf(host->web_dir, sizeof(host->web_dir), "%s", cfg->web_dir);
@@ -500,7 +526,7 @@ tr_host_t *tr_host_create(const tr_host_config_t *cfg) {
         tr_direct_settings_t ds;
         tr_settings_load_direct(&ds);
         host->direct_want_enabled = ds.enabled;
-        if (tr_settings_is_valid_direct_port((int)ds.port, cfg->port)) {
+        if (tr_settings_is_valid_direct_port((int)ds.port, cfg->port, &host->net)) {
             host->direct_port = ds.port;
         }
         if (ds.token[0]) {
@@ -578,6 +604,7 @@ int tr_host_start(tr_host_t *host) {
     }
 
     tr_tailscale_query(&host->ts, host->cfg.https_port);
+    tr_host_update_network_warning(host);
     if (host->ts.hostname[0]) {
         snprintf(host->hostname, sizeof(host->hostname), "%s", host->ts.hostname);
     }

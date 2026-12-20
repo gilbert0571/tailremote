@@ -1,5 +1,6 @@
 #include "DirectNetwork.h"
 #include "SettingsStore.h"
+#include "Tailnet.h"
 #include "WinFs.h"
 #include <winsock2.h>
 #include <iphlpapi.h>
@@ -212,6 +213,90 @@ int main() {
         settings::removeLocalKey(keyB, keyPath);
         CHECK(settings::readLocalKey(keyPath).empty());
         RemoveDirectoryW(dir.c_str());
+    }
+
+    // 6. Configurable network layout: ports, control plane, tailscale CLI override
+    {
+        CHECK(DirectConfig::kDefaultPort == 8443);
+        CHECK(kNetDefaultHttpsPort == 7443);
+        CHECK(kNetDefaultLocalPort == 17581);
+        CHECK(isValidNetPort(1024) && isValidNetPort(65535));
+        CHECK(!isValidNetPort(1023) && !isValidNetPort(65536));
+
+        // Reserved ports follow the configured layout instead of hard-coded defaults.
+        CHECK(isValidDirectPort(8443, 7443, 17581, 0));
+        CHECK(!isValidDirectPort(7443, 7443, 17581, 0));
+        CHECK(!isValidDirectPort(17581, 7443, 17581, 0));
+        CHECK(isValidDirectPort(17581, 8443, 28080, 0));
+        CHECK(!isValidDirectPort(28080, 8443, 28080, 0));
+        CHECK(!isValidDirectPort(29090, 8443, 28080, 29090));
+        CHECK(!isValidDirectPort(7443));
+        CHECK(isValidDirectPort(8443));
+
+        std::string requirement;
+        directPortRequirement(8443, 28080, 0, requirement);
+        CHECK(requirement.find("1024") != std::string::npos);
+        CHECK(requirement.find("8443") != std::string::npos);
+        CHECK(requirement.find("28080") != std::string::npos);
+        CHECK(requirement.find("7443") == std::string::npos);
+
+        // Control plane: empty = official Tailscale, anything else is self-hosted.
+        std::string normalized, err;
+        CHECK(normalizeControlServer("", normalized) && normalized.empty());
+        CHECK(normalizeControlServer("   ", normalized) && normalized.empty());
+        CHECK(normalizeControlServer("https://controlplane.tailscale.com", normalized) &&
+              normalized == kNetOfficialControlServer);
+        CHECK(normalizeControlServer("https://gs.example.com:8443/", normalized) &&
+              normalized == "https://gs.example.com:8443");
+        CHECK(normalizeControlServer("  HTTP://headscale.lan ", normalized) &&
+              normalized == "http://headscale.lan");
+        CHECK(normalizeControlServer("https://[fd7a::1]:8443", normalized) &&
+              normalized == "https://[fd7a::1]:8443");
+        CHECK(!normalizeControlServer("gs.example.com:8443", normalized, &err));
+        CHECK(!normalizeControlServer("https://user@gs.example.com", normalized, &err));
+        CHECK(!normalizeControlServer("https://gs.example.com:8443/admin?x=1", normalized, &err));
+        CHECK(!normalizeControlServer("https://gs.example.com:99999", normalized, &err));
+        CHECK(!normalizeControlServer("https://gs.example.com:", normalized, &err));
+        CHECK(!normalizeControlServer("ftp://gs.example.com", normalized, &err));
+
+        // tailscale CLI override: absolute Windows paths to an .exe only.
+        CHECK(normalizeCliPath("", normalized) && normalized.empty());
+        CHECK(normalizeCliPath(R"(C:\Program Files\Tailscale\tailscale.exe)", normalized) &&
+              normalized == R"(C:\Program Files\Tailscale\tailscale.exe)");
+        CHECK(normalizeCliPath(R"(C:/opt/Tailscale/bin/../bin/Tailscale.EXE)", normalized) &&
+              normalized == R"(C:\opt\Tailscale\bin\Tailscale.EXE)");
+        CHECK(normalizeCliPath(R"(\\nas\tools\tailscale.exe)", normalized) &&
+              normalized == R"(\\nas\tools\tailscale.exe)");
+        CHECK(!normalizeCliPath(R"(C:\Program Files\Tailscale\tailscale)", normalized, &err));
+        CHECK(!normalizeCliPath(R"(Program Files\tailscale.exe)", normalized, &err));
+        CHECK(!normalizeCliPath(R"(C:\tools\tailscale.cmd)", normalized, &err));
+
+        // Effective config drives the viewer-side HTTPS port and the CLI lookup.
+        NetworkConfig custom;
+        custom.httpsPort = 8443;
+        custom.controlServer = "https://gs.example.com:8443";
+        custom.tailscaleCli = R"(C:\tools\tailscale.exe)";
+        setEffectiveNetworkConfig(custom);
+        CHECK(peerHTTPSPort() == 8443);
+        CHECK(peerHTTPSBase("pc.tailnet.ts.net") == "https://pc.tailnet.ts.net:8443");
+        CHECK(!effectiveNetworkConfig().usesOfficialControlServer());
+        CHECK(effectiveNetworkConfig().controlServerDisplay() == "https://gs.example.com:8443");
+        CHECK(effectiveCliPathWide() == std::wstring(R"(C:\tools\tailscale.exe)"));
+        setEffectiveNetworkConfig(NetworkConfig{});
+        CHECK(peerHTTPSPort() == 7443);
+        CHECK(effectiveCliPathWide().empty());
+        CHECK(effectiveNetworkConfig().controlServerDisplay() == kNetOfficialControlServer);
+
+        // Serve route evaluation honours the configured ports.
+        auto serveDoc = JsonDoc::parse(R"({
+            "TCP": { "8443": { "HTTPS": true } },
+            "Web": { "pc.tailnet.ts.net:8443": { "Handlers": { "/": { "Proxy": "http://127.0.0.1:28080" } } } }
+        })");
+        CHECK(serveDoc.isObject());
+        CHECK(evaluateServeConfig(serveDoc.root(), "pc.tailnet.ts.net:8443", 8443, 28080) ==
+              ServeRouteState::AlreadyConfigured);
+        CHECK(evaluateServeConfig(serveDoc.root(), "pc.tailnet.ts.net:7443", 7443, 17581) ==
+              ServeRouteState::NeedsConfigure);
     }
 
     std::puts("test_direct_network: ALL PASSED");

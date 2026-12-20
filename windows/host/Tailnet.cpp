@@ -36,6 +36,10 @@ std::wstring queryTailscaleServiceBinaryPath() {
 }
 
 std::wstring resolveTailscaleExe() {
+    // An explicitly configured tailscale.exe wins, which is how third-party clients
+    // and non-default installs are supported.
+    if (const auto configured = effectiveCliPathWide(); !configured.empty() && fs::isRegularFile(configured))
+        return configured;
     PWSTR programFiles = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, 0, nullptr, &programFiles)) && programFiles) {
         auto exe = fs::join(fs::join(programFiles, L"Tailscale"), L"tailscale.exe");
@@ -58,6 +62,8 @@ std::wstring executableDirectory() {
     return fs::parentPath(path);
 }
 
+std::wstring tailscaleExePath() { return resolveTailscaleExe(); }
+
 bool tailscale(std::wstring args, std::string& output, std::string& err, TailnetErrKind* kindOut) {
     output.clear();
     if (kindOut) *kindOut = TailnetErrKind::None;
@@ -66,9 +72,12 @@ bool tailscale(std::wstring args, std::string& output, std::string& err, Tailnet
         err = msg;
         return false;
     };
+    const bool cliConfigured = !effectiveNetworkConfig().tailscaleCli.empty();
     auto exe = resolveTailscaleExe();
     if (exe.empty())
-        return fail(TailnetErrKind::Fatal, "Install Tailscale for Windows");
+        return fail(TailnetErrKind::Fatal,
+                    cliConfigured ? "Configured tailscale CLI is missing or not usable"
+                                  : "Install Tailscale for Windows");
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     Handle reader, writer;
     if (!CreatePipe(&reader.h, &writer.h, &sa, 0))
@@ -124,7 +133,7 @@ std::string TailnetPeer::activeNetworkPath() const {
     return {};
 }
 
-TailnetResult readTailnet() {
+TailnetResult readTailnet(uint16_t httpsPort) {
     TailnetResult out;
     std::string raw;
     if (!tailscale(L"status --json", raw, out.error, &out.errKind)) return out;
@@ -149,7 +158,7 @@ TailnetResult readTailnet() {
         out.error = "Tailscale DNS unavailable";
         return out;
     }
-    out.net.authority = dns + ":7443";
+    out.net.authority = dns + ":" + std::to_string(httpsPort ? httpsPort : kNetDefaultHttpsPort);
     self["TailscaleIPs"].forEachArray([&](JsonVal item) {
         auto ip = item.str();
         if (ip.empty()) return;
@@ -191,7 +200,8 @@ TailnetResult readTailnet() {
     return out;
 }
 
-bool configureServe(const Tailnet& net, std::string& err, TailnetErrKind* kindOut) {
-    return configureServeWith(net, err, kindOut, tailscale);
+bool configureServe(const Tailnet& net, std::string& err, TailnetErrKind* kindOut,
+                    uint16_t remotePort, uint16_t localPort, bool officialControlPlane) {
+    return configureServeWith(net, err, kindOut, tailscale, remotePort, localPort, officialControlPlane);
 }
 } // namespace tv

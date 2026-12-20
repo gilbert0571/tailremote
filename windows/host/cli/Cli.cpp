@@ -3,6 +3,7 @@
 #include "DirectNetwork.h"
 #include "HttpClient.h"
 #include "I18n.h"
+#include "NetworkSettings.h"
 #include "SettingsStore.h"
 #include "Tailnet.h"
 #include "WakeOnLAN.h"
@@ -53,10 +54,17 @@ bool isHostNotRunningError(DWORD err) {
     return err == ERROR_WINHTTP_CANNOT_CONNECT;
 }
 
+uint16_t cliPanelPort() {
+    static const uint16_t cached = [] {
+        const NetworkConfig cfg = loadNetworkConfig();
+        return cfg.localPort ? cfg.localPort : kNetDefaultLocalPort;
+    }();
+    return cached;
+}
+
 HttpResult localApi(const wchar_t* method, const wchar_t* path, const std::string& body = {}, int receiveTimeoutMs = 3000) {
-    std::wstring headers = body.empty()
-        ? L"Origin: http://127.0.0.1:17581\r\n"
-        : L"Origin: http://127.0.0.1:17581\r\nContent-Type: application/json\r\n";
+    const std::wstring origin = L"Origin: http://127.0.0.1:" + std::to_wstring(cliPanelPort()) + L"\r\n";
+    std::wstring headers = body.empty() ? origin : origin + L"Content-Type: application/json\r\n";
     if (const std::string localKey = settings::readLocalKey(); !localKey.empty()) {
         headers += settings::kLocalKeyHeaderW;
         headers += L": ";
@@ -69,7 +77,7 @@ HttpResult localApi(const wchar_t* method, const wchar_t* path, const std::strin
     opts.headers = headers.c_str();
     opts.body = body;
     opts.maxBytes = 1024 * 1024;
-    auto resp = tv::http::requestDirect(L"127.0.0.1", 17581, opts, 1500, 1500, 2000, receiveTimeoutMs);
+    auto resp = tv::http::requestDirect(L"127.0.0.1", int(cliPanelPort()), opts, 1500, 1500, 2000, receiveTimeoutMs);
     HttpResult res;
     res.status = resp.status;
     res.winHttpError = resp.winHttpError;
@@ -98,6 +106,13 @@ void printHelp() {
         "                                     Create or resize the virtual display\n"
         "  tailremote display remove          Remove the virtual display\n"
         "  tailremote wake <peer|mac>         Send Wake-on-LAN packet to an offline peer or MAC\n"
+        "  tailremote network show            Show HTTPS / local / control-server / CLI settings\n"
+        "  tailremote network https-port <N>  Tailscale Serve HTTPS port viewers use (default 7443)\n"
+        "  tailremote network local-port <N>  Loopback listener port (default 17581, needs a restart)\n"
+        "  tailremote network control-url <URL|off>\n"
+        "                                     Self-hosted control plane (Headscale); off = official\n"
+        "  tailremote network cli-path <PATH|off>\n"
+        "                                     tailscale.exe to run instead of the detected one\n"
         "  tailremote --help                  Show this help message\n"
         "\n"
         "Troubleshooting & agent guide: https://tailremote.com/SKILL.md\n",
@@ -193,6 +208,99 @@ std::optional<int> intFlag(const std::string& name, const std::vector<std::strin
     return std::nullopt;
 }
 
+void printNetworkConfig(const NetworkConfig& cfg) {
+    const std::string control = cfg.controlServerDisplay();
+    std::fprintf(stdout, "HTTPS:    %d (Tailscale Serve port viewers connect to)\n", int(cfg.httpsPort));
+    std::fprintf(stdout, "Local:    %d (loopback panel listener)\n", int(cfg.localPort));
+    std::fprintf(stdout, "Control:  %s%s\n", control.c_str(),
+                 cfg.usesOfficialControlServer() ? " (official Tailscale)" : " (self-hosted)");
+    std::fprintf(stdout, "CLI:      %s\n", cfg.tailscaleCli.empty() ? "(detected automatically)" : cfg.tailscaleCli.c_str());
+    std::fflush(stdout);
+}
+
+int runNetwork(const std::vector<std::string>& args) {
+    const std::string usage =
+        "Usage: tailremote network [show] | https-port <N> | local-port <N> | control-url <URL|off> | cli-path <PATH|off>";
+    const std::string action = args.size() >= 3 ? args[2] : "show";
+    if (action == "show") {
+        printNetworkConfig(loadNetworkConfig());
+        return 0;
+    }
+    if (action != "https-port" && action != "local-port" && action != "control-url" && action != "cli-path")
+        return fail(usage);
+    if (args.size() != 4) return fail(usage);
+    const std::string value = args[3];
+
+    NetworkConfig cfg = loadNetworkConfig();
+    auto payloadDoc = MutJsonDoc::object();
+    if (action == "https-port" || action == "local-port") {
+        const int parsed = parseIntStrict(value).value_or(0);
+        if (!isValidNetPort(parsed))
+            return fail("Port must be between " + std::to_string(kNetMinPort) + " and " + std::to_string(kNetMaxPort) + ".");
+        if (action == "https-port") {
+            cfg.httpsPort = static_cast<uint16_t>(parsed);
+            payloadDoc.root().set("httpsPort", parsed);
+        } else {
+            cfg.localPort = static_cast<uint16_t>(parsed);
+            payloadDoc.root().set("localPort", parsed);
+        }
+    } else if (action == "control-url") {
+        std::string normalized, err;
+        if (!normalizeControlServer(value == "off" ? std::string() : value, normalized, &err))
+            return fail(err.empty() ? "Invalid control server URL." : err);
+        cfg.controlServer = normalized;
+        payloadDoc.root().set("controlServer", normalized);
+    } else {
+        std::string normalized, err;
+        if (!normalizeCliPath(value == "off" ? std::string() : value, normalized, &err))
+            return fail(err.empty() ? "Invalid tailscale CLI path." : err);
+        cfg.tailscaleCli = normalized;
+        payloadDoc.root().set("tailscaleCLI", normalized);
+    }
+
+    auto res = localApi(L"POST", L"/api/network", payloadDoc.dump(), 10000);
+    if (res.status != 0 && !isHostNotRunningError(res.winHttpError)) {
+        return fail(res.winHttpError == ERROR_WINHTTP_TIMEOUT
+                        ? "Timed out waiting for the TailRemote host to update network settings."
+                        : ("Could not communicate with TailRemote host (WinHTTP error " +
+                           std::to_string(res.winHttpError) + ")."));
+    }
+    if (res.status != 0) {
+        // Host is not running: save the settings so they apply on the next start.
+        std::string saveErr;
+        if (!saveNetworkConfig(cfg, &saveErr))
+            return fail(saveErr.empty() ? "Could not save network settings." : saveErr);
+        printNetworkConfig(cfg);
+        std::fprintf(stdout, "TailRemote is not running; run `tailremote start` to apply.\n");
+        std::fflush(stdout);
+        return 0;
+    }
+    auto resDoc = JsonDoc::parse(res.body);
+    if (!resDoc.isObject() || !resDoc.root().boolean("ok", false)) {
+        const std::string message = resDoc.isObject() ? resDoc.root().str("error") : std::string();
+        return fail(message.empty() ? "TailRemote host rejected the network settings." : message);
+    }
+    auto net = resDoc.root()["network"];
+    if (net.isObject()) {
+        NetworkConfig applied;
+        applied.httpsPort = static_cast<uint16_t>(net.i32("httpsPort", int(cfg.httpsPort)));
+        applied.localPort = static_cast<uint16_t>(net.i32("localPort", int(cfg.localPort)));
+        applied.controlServer = net.str("controlServer");
+        applied.tailscaleCli = net.str("tailscaleCLI");
+        printNetworkConfig(applied);
+    } else {
+        printNetworkConfig(cfg);
+    }
+    if (const std::string warning = resDoc.root().str("networkWarning"); !warning.empty())
+        std::fprintf(stderr, "Warning: %s\n", warning.c_str());
+    if (net.isObject() && net.boolean("restartRequired", false))
+        std::fprintf(stdout, "Restart TailRemote to move the loopback listener.\n");
+    else
+        std::fprintf(stdout, "Applied.\n");
+    std::fflush(stdout);
+    return 0;
+}
+
 int runDirect(const std::vector<std::string>& args) {
     if (args.size() < 3) {
         return fail("Usage: tailremote direct on [--port N] | off | rotate-token | set-token <CODE> | pin-token | "
@@ -245,11 +353,15 @@ int runDirect(const std::vector<std::string>& args) {
                             : ("Could not communicate with TailRemote host (WinHTTP error " +
                                std::to_string(res.winHttpError) + ")."));
         }
-        DirectConfig cfg = loadDirectConfig();
+        NetworkConfig netCfg = loadNetworkConfig();
+        DirectConfig cfg = loadDirectConfig(netCfg);
         if (setEnabled) cfg.enabled = *setEnabled;
         if (setPort) {
-            if (!isValidDirectPort(*setPort))
-                return fail("Direct port must be between 1024 and 65535 (excluding 7443 and 17581).");
+            if (!isValidDirectPort(*setPort, netCfg.httpsPort, netCfg.localPort, 0)) {
+                std::string requirement;
+                directPortRequirement(netCfg.httpsPort, netCfg.localPort, 0, requirement);
+                return fail(requirement);
+            }
             cfg.port = static_cast<uint16_t>(*setPort);
         }
         if (manualToken) {
@@ -478,6 +590,7 @@ bool isCliCommand(const std::vector<std::string>& args) {
     const auto& cmd = args[1];
     return cmd == "start" || cmd == "stop" || cmd == "url" || cmd == "status" ||
            cmd == "update" || cmd == "direct" || cmd == "display" || cmd == "wake" ||
+           cmd == "network" ||
            cmd == "help" || cmd == "--help" || cmd == "-h";
 }
 
@@ -501,6 +614,7 @@ int runCli(const std::vector<std::string>& args, bool attachConsole) {
     if (cmd == "direct") return runDirect(args);
     if (cmd == "display") return runDisplay(args);
     if (cmd == "wake") return runWake(args);
+    if (cmd == "network") return runNetwork(args);
     printHelp();
     return 2;
 }

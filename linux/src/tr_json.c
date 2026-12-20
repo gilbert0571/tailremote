@@ -243,6 +243,52 @@ void tr_jb_kv_arr_begin(tr_jb_t *jb, const char *key) {
     tr_jb_arr_begin(jb);
 }
 
+void tr_jb_write_value(tr_jb_t *jb, const tr_jv_t *v) {
+    if (!jb) return;
+    if (!v) {
+        tr_jb_null(jb);
+        return;
+    }
+    switch (v->type) {
+    case TR_JV_NULL:
+        tr_jb_null(jb);
+        break;
+    case TR_JV_BOOL:
+        tr_jb_bool(jb, v->u.b);
+        break;
+    case TR_JV_NUMBER:
+        if (v->u.num.is_int) tr_jb_int(jb, v->u.num.i);
+        else tr_jb_double(jb, v->u.num.d);
+        break;
+    case TR_JV_STRING:
+        tr_jb_strn(jb, v->u.str.s, v->u.str.len);
+        break;
+    case TR_JV_ARRAY:
+        tr_jb_arr_begin(jb);
+        for (size_t i = 0; i < v->u.arr.count; ++i) {
+            tr_jb_write_value(jb, v->u.arr.items[i]);
+        }
+        tr_jb_arr_end(jb);
+        break;
+    case TR_JV_OBJECT:
+        tr_jb_obj_begin(jb);
+        for (size_t i = 0; i < v->u.obj.count; ++i) {
+            tr_jb_key(jb, v->u.obj.pairs[i].key);
+            tr_jb_write_value(jb, v->u.obj.pairs[i].val);
+        }
+        tr_jb_obj_end(jb);
+        break;
+    default:
+        tr_jb_null(jb);
+        break;
+    }
+}
+
+void tr_jb_kv_value(tr_jb_t *jb, const char *key, const tr_jv_t *v) {
+    tr_jb_key(jb, key);
+    tr_jb_write_value(jb, v);
+}
+
 char *tr_json_escape_inline_script(const char *json, size_t len, size_t *out_len) {
     tr_jb_t out;
     tr_jb_init(&out, len + 32);

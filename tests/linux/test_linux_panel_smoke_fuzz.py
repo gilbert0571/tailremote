@@ -64,7 +64,7 @@ class MockHostState:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.direct_enabled = False
-        self.direct_port = 8444
+        self.direct_port = 8443
         self.direct_token = "a8f3c92e1b4d7065"
         self.direct_token_pinned = False
         self.token_seq = 0

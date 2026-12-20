@@ -40,6 +40,15 @@ typedef struct {
     size_t peer_count;
 } tr_ts_status_t;
 
+/* Point the CLI helpers at an explicit `tailscale` binary (network settings /
+   TAILREMOTE_TAILSCALE_CLI). Passing NULL or "" restores built-in discovery. The
+   override is validated with the same trust rules before it is executed. */
+void tr_tailscale_set_cli_path(const char *path);
+/* Resolved CLI path in use, or NULL when discovery failed. */
+const char *tr_tailscale_cli_path(void);
+/* Non-NULL when a configured CLI override was rejected, for status warnings. */
+const char *tr_tailscale_cli_note(void);
+
 /* Query `tailscale status --json` and populate *out. Returns 0 if running, -1 otherwise. */
 int tr_tailscale_query(tr_ts_status_t *out, uint16_t https_port);
 

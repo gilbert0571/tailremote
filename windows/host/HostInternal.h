@@ -33,6 +33,8 @@ struct HostState {
     std::wstring web;
     std::mutex mutex;
     Tailnet net;
+    NetworkConfig network;
+    std::string networkWarning;
     DirectConfig directCfg;
     std::string directError;
     std::string lastSessionError;

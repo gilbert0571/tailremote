@@ -7,7 +7,7 @@ enum TailRemoteCLI {
     static func shouldHandle(_ args: [String]) -> Bool {
         guard args.count >= 2 else { return false }
         switch args[1] {
-        case "start", "stop", "url", "status", "update", "display", "direct", "wake", "help", "--help", "-h":
+        case "start", "stop", "url", "status", "update", "display", "direct", "network", "wake", "help", "--help", "-h":
             return true
         default:
             return false
@@ -47,6 +47,8 @@ enum TailRemoteCLI {
             code = runDisplay(args: rest)
         case "direct":
             code = runDirect(args: rest)
+        case "network":
+            code = runNetwork(args: rest)
         case "wake":
             code = runWake(args: rest)
         default:
@@ -77,6 +79,14 @@ enum TailRemoteCLI {
           tailremote direct set-token <CODE> Use your own Direct Network access token (fixes it)
           tailremote direct pin-token        Keep the current access token across on/off
           tailremote direct unpin-token      Release the fixed access token
+          tailremote network show            Show Tailscale Serve / listener ports and control server
+          tailremote network https-port <N>  Tailscale Serve HTTPS port viewers connect to (default 7443)
+          tailremote network local-port <N>  Loopback host listener port (default 17581, restart required)
+          tailremote network control-url <URL|"" >
+                                             Tailnet control server ("" = official Tailscale, or a
+                                             self-hosted Headscale base URL)
+          tailremote network cli-path <PATH|"" >
+                                             Tailscale CLI path ("" = default locations)
           tailremote wake <peer|mac>         Send Wake-on-LAN packet to an offline peer or MAC
           tailremote --help                  Show this help message
 
@@ -337,8 +347,10 @@ enum TailRemoteCLI {
             var cfg = SettingsStore.loadDirectNetwork()
             if let enabled = setEnabled { cfg.enabled = enabled }
             if let port = setPort {
-                guard (1024...65535).contains(port), port != Int(TSAccess.localPort), port != TSAccess.remotePort else {
-                    return failC("Direct port must be between 1024 and 65535 (excluding 7443 and 17581).")
+                guard (1024...65535).contains(port), port != Int(TSAccess.localPort), port != Int(TSAccess.remotePort) else {
+                    return failC(NetworkSettings.portRequirement(
+                        excluding: [TSAccess.remotePort, TSAccess.localPort]
+                    ))
                 }
                 cfg.port = UInt16(port)
             }
@@ -386,6 +398,116 @@ enum TailRemoteCLI {
             let urls = strsVal(obj, "urls")
             if enabled, !urls.isEmpty { printSectionC("URLs:", urls) }
             return 0
+        }
+    }
+
+    // MARK: - Network settings
+
+    @inline(never)
+    private static func networkAction(_ action: String) -> String {
+        switch action {
+        case "show", "https-port", "local-port", "control-url", "cli-path", "reset":
+            return action
+        default:
+            return ""
+        }
+    }
+
+    private static func formatNetwork(_ settings: NetworkSettings, restartRequired: Bool) -> Int32 {
+        outKV("HTTPS:    ", ":" + String(settings.httpsPort) + " (Tailscale Serve port viewers connect to)")
+        outKV("Host:     ", ":" + String(settings.localPort) + " (loopback listener)\n")
+        outKV("Control:  ", settings.controlServerDisplay + (settings.usesOfficialControlServer ? " (official)" : " (self-hosted)"))
+        outKV("CLI:      ", settings.tailscaleCLI.isEmpty ? TSAccess.defaultCandidatePaths.joined(separator: ", ") : settings.tailscaleCLI)
+        if restartRequired {
+            fputs("\nRestart TailRemote to move the loopback listener port.\n", stderr)
+        }
+        return 0
+    }
+
+    @inline(never)
+    private static func runNetwork(args: [String]) -> Int32 {
+        let action = networkAction(args.first ?? "show")
+        if action.isEmpty {
+            return fail("Unknown network subcommand: " + (args.first ?? ""))
+        }
+        if action == "show" {
+            guard args.count == 1 else { return failC("Usage: tailremote network show") }
+            if let status = fetchStatus(), let network = dictVal(status, "network") {
+                let settings = NetworkSettings(
+                    httpsPort: UInt16(optInt(network, "httpsPort") ?? Int(NetworkSettings.defaultHTTPSPort)),
+                    localPort: UInt16(optInt(network, "localPort") ?? Int(NetworkSettings.defaultLocalPort)),
+                    controlServer: rawStr(network, "controlServer") ?? "",
+                    tailscaleCLI: rawStr(network, "tailscaleCLI") ?? ""
+                )
+                return formatNetwork(settings, restartRequired: false)
+            }
+            return formatNetwork(NetworkSettingsStore.load(), restartRequired: false)
+        }
+
+        guard args.count == 2 else {
+            return failC("Usage: tailremote network " + action + " <value>")
+        }
+        let raw = args[1]
+        var body: [String] = []
+        var offline = NetworkSettingsStore.load()
+        switch action {
+        case "https-port":
+            guard let port = UInt16(raw), NetworkSettings.isValidPort(port) else {
+                return failC(NetworkSettings.portRequirement(excluding: [offline.localPort]))
+            }
+            body.append("\"httpsPort\":\(port)")
+            offline.httpsPort = port
+        case "local-port":
+            guard let port = UInt16(raw), NetworkSettings.isValidPort(port) else {
+                return failC(NetworkSettings.portRequirement(excluding: [offline.httpsPort]))
+            }
+            body.append("\"localPort\":\(port)")
+            offline.localPort = port
+        case "control-url":
+            guard let normalized = NetworkSettings.normalizeControlServer(raw) else {
+                return failC(NetworkSettings.controlServerRequirement)
+            }
+            body.append("\"controlServer\":\"\"")
+            if !normalized.isEmpty {
+                body[body.count - 1] = "\"controlServer\":\"" + normalized + "\""
+            }
+            offline.controlServer = normalized
+        case "cli-path":
+            guard let normalized = NetworkSettings.normalizeCLIPath(raw) else {
+                return failC(NetworkSettings.cliPathRequirement)
+            }
+            if !normalized.isEmpty, !FileManager.default.isExecutableFile(atPath: normalized) {
+                return fail("No executable Tailscale CLI found at " + normalized)
+            }
+            body.append("\"tailscaleCLI\":\"" + normalized + "\"")
+            offline.tailscaleCLI = normalized
+        default:
+            return failC("Usage: tailremote network " + action + " <value>")
+        }
+
+        let json = "{" + body.joined(separator: ",") + "}"
+        let result = localRequest(method: "POST", path: "/api/network", body: Data(json.utf8), timeout: 10)
+        switch result {
+        case .notRunning:
+            do {
+                try NetworkSettingsStore.save(offline)
+            } catch {
+                return fail(error.localizedDescription)
+            }
+            return formatNetwork(offline, restartRequired: true)
+        case .transportError(let message):
+            return fail(message)
+        case .response(let code, let data):
+            guard code == 200, let obj = parseJSON(data), let network = dictVal(obj, "network") else {
+                return fail(extractError(data) ?? "Could not update network settings.")
+            }
+            let settings = NetworkSettings(
+                httpsPort: UInt16(optInt(network, "httpsPort") ?? Int(NetworkSettings.defaultHTTPSPort)),
+                localPort: UInt16(optInt(network, "localPort") ?? Int(NetworkSettings.defaultLocalPort)),
+                controlServer: rawStr(network, "controlServer") ?? "",
+                tailscaleCLI: rawStr(network, "tailscaleCLI") ?? ""
+            )
+            return formatNetwork(settings, restartRequired: boolVal(obj, "restartRequired"))
         }
     }
 
@@ -539,6 +661,16 @@ enum TailRemoteCLI {
             printSection("Direct:   enabled (port " + String(directPort) + fixedNote + ")", directURLs)
         } else {
             puts("Direct:   disabled")
+        }
+        let network = dictVal(status, "network")
+        let httpsPort = optInt(network, "httpsPort") ?? Int(NetworkSettings.defaultHTTPSPort)
+        let hostLocalPort = optInt(network, "localPort") ?? Int(NetworkSettings.defaultLocalPort)
+        let controlDisplay = rawStr(network, "controlServerDisplay") ?? NetworkSettings.officialControlServer
+        let controlNote = boolVal(network, "usesOfficialControlServer") ? "" : " (self-hosted)"
+        outKV("Network:  ", "tailscale https=:" + String(httpsPort) + ", host=:" + String(hostLocalPort))
+        outKV("Control:  ", controlDisplay + controlNote)
+        if let warning = rawStr(status, "networkWarning"), !warning.isEmpty {
+            outKV("NetWarn:  ", warning)
         }
         if displays.isEmpty {
             puts("Displays: none")

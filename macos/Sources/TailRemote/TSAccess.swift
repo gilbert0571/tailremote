@@ -6,29 +6,59 @@ import Security
 /// TailRemote receives HTTPS signaling through a private Tailscale Serve route.
 /// The media socket is negotiated separately using the host's tailnet address.
 struct TSAccess: Sendable {
-    static let localPort: UInt16 = {
-        #if !TAILREMOTE_RELEASE_APP
-        // Debug builds can run beside the installed host, which owns the fixed loopback
-        // management port. TAILREMOTE_LOCAL_PORT lets a development instance pick another one.
-        let raw = ProcessInfo.processInfo.environment["TAILREMOTE_LOCAL_PORT"] ?? ""
-        if let port = UInt16(raw), (1024...65535).contains(port) { return port }
-        #endif
-        return 17581
-    }()
-    static let localAuthority = "127.0.0.1:\(localPort)"
-    static let localURL = URL(string: "http://\(localAuthority)")!
-    static let remotePort = 7443
+    // Ports are user-configurable (settings.json "network" section) so self-hosted
+    // control planes and custom port layouts work without rebuilding. Reads are cheap
+    // and lock-guarded because the Serve handler compares authorities on every request.
+    private static let portLock = NSLock()
+    private static var configuredLocalPort: UInt16 = NetworkSettingsStore.load().localPort
+    private static var configuredHTTPSPort: UInt16 = NetworkSettingsStore.load().httpsPort
+
+    static var localPort: UInt16 { portLock.withLock { configuredLocalPort } }
+    /// HTTPS port exposed through Tailscale Serve, i.e. the port viewers connect to.
+    static var remotePort: UInt16 { portLock.withLock { configuredHTTPSPort } }
+    static var localAuthority: String { "127.0.0.1:\(localPort)" }
+    static var localURL: URL { URL(string: "http://\(localAuthority)")! }
+    /// Control plane override; empty selects the official Tailscale control server.
+    private static var configuredControlServer: String = ""
+    private static var configuredCLIPath: String = ""
+
+    static var controlServer: String { portLock.withLock { configuredControlServer } }
+    static var usesOfficialControlServer: Bool { controlServer.isEmpty }
+    static var controlServerDisplay: String {
+        controlServer.isEmpty ? NetworkSettings.officialControlServer : controlServer
+    }
+
+    /// Applies the persisted network settings. Returns the ports that changed, which
+    /// tells the caller whether the Serve route or the loopback listener must restart.
+    @discardableResult
+    static func applyNetworkSettings(_ settings: NetworkSettings) -> (httpsPort: Bool, localPort: Bool, cli: Bool) {
+        var previous = (UInt16(0), UInt16(0), "")
+        portLock.withLock {
+            previous = (configuredHTTPSPort, configuredLocalPort, configuredCLIPath)
+            configuredHTTPSPort = settings.httpsPort
+            configuredLocalPort = settings.localPort
+            configuredControlServer = settings.controlServer
+            configuredCLIPath = settings.tailscaleCLI
+        }
+        let cliChanged = previous.2 != settings.tailscaleCLI
+        if cliChanged { invalidateCachedExecutable() }
+        return (previous.0 != settings.httpsPort, previous.1 != settings.localPort, cliChanged)
+    }
 
     let url: URL
     let addresses: [String]
     let peers: [Node]
     let online: Bool
+    /// Non-fatal configuration hints, for example a self-hosted control plane that
+    /// advertises no certificate domains.
+    let warnings: [String]
 
-    init(url: URL, addresses: [String], peers: [Node], online: Bool = true) {
+    init(url: URL, addresses: [String], peers: [Node], online: Bool = true, warnings: [String] = []) {
         self.url = url
         self.addresses = addresses
         self.peers = peers
         self.online = online
+        self.warnings = warnings
     }
 
     struct AccessError: LocalizedError, Equatable {
@@ -56,6 +86,20 @@ struct TSAccess: Sendable {
         let certDomains: [String]
         let peers: [Node]
         let online: Bool
+        /// Non-fatal hints, for example a self-hosted control plane that does not
+        /// advertise HTTPS certificate domains.
+        let warnings: [String]
+
+        init(url: URL, host: String, addresses: [String], certDomains: [String],
+             peers: [Node], online: Bool, warnings: [String] = []) {
+            self.url = url
+            self.host = host
+            self.addresses = addresses
+            self.certDomains = certDomains
+            self.peers = peers
+            self.online = online
+            self.warnings = warnings
+        }
     }
 
     static let reconnectGraceDelay: Duration = .seconds(2)
@@ -275,7 +319,16 @@ struct TSAccess: Sendable {
         return true
     }
 
-    static func resolveExecutable(candidates: [String] = defaultCandidatePaths) throws -> String {
+    /// Candidate list with the user-configured CLI path first, so non-default
+    /// installs (custom Homebrew prefix, third-party builds) are picked up.
+    static func candidatePaths(extra: String = "") -> [String] {
+        let configured = extra.isEmpty ? configuredCLIPath : extra
+        guard !configured.isEmpty else { return defaultCandidatePaths }
+        return [configured] + defaultCandidatePaths.filter { $0 != configured }
+    }
+
+    static func resolveExecutable(candidates: [String]? = nil) throws -> String {
+        let candidates = candidates ?? candidatePaths()
         for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
             guard isTrustedExecutable(at: path) else { continue }
             if (try? run(path, ["--version"])) != nil {
@@ -285,7 +338,8 @@ struct TSAccess: Sendable {
         throw AccessError("Connect Tailscale to continue.")
     }
 
-    static func cachedExecutable(candidates: [String] = defaultCandidatePaths) throws -> String {
+    static func cachedExecutable(candidates: [String]? = nil) throws -> String {
+        let candidates = candidates ?? candidatePaths()
         if let cached = executableCache.withLock({ $0 }),
            candidates.contains(cached),
            FileManager.default.isExecutableFile(atPath: cached),
@@ -428,8 +482,19 @@ struct TSAccess: Sendable {
             throw AccessError.reconnecting
         }
         let certDomains = state.CertDomains ?? []
+        var warnings: [String] = []
         if node.Online && certDomains.isEmpty {
-            throw AccessError("Enable MagicDNS and HTTPS Certificates in your Tailscale Admin Console (https://login.tailscale.com/admin/dns).")
+            if usesOfficialControlServer {
+                throw AccessError("Enable MagicDNS and HTTPS Certificates in your Tailscale Admin Console (https://login.tailscale.com/admin/dns).")
+            }
+            // Headscale and other control planes only report CertDomains when their own
+            // ACME/HTTPS setup is complete, and some Serve-capable builds report none at
+            // all. With an explicit control server configured we keep going and surface
+            // the hint instead of blocking the tailnet route.
+            warnings.append(
+                "The control server \(controlServerDisplay) reported no HTTPS certificate domains. "
+                + "Tailscale Serve will only work if that control server issues certificates for your tailnet domain."
+            )
         }
         return ValidatedStatus(
             url: url,
@@ -437,7 +502,8 @@ struct TSAccess: Sendable {
             addresses: addresses,
             certDomains: certDomains,
             peers: Array((state.Peer ?? [:]).values),
-            online: node.Online
+            online: node.Online,
+            warnings: warnings
         )
     }
 
@@ -462,7 +528,7 @@ struct TSAccess: Sendable {
     static func evaluateServeConfig(
         _ config: [String: Any],
         authority: String,
-        remotePort: Int = remotePort,
+        remotePort: Int = Int(remotePort),
         localPort: UInt16 = localPort
     ) throws -> ServeRouteState {
         let portKey = String(remotePort)
@@ -533,7 +599,13 @@ struct TSAccess: Sendable {
                 preservesRemoteOriginOnFailure: false
             )
         }
-        return TSAccess(url: validated.url, addresses: validated.addresses, peers: validated.peers, online: validated.online)
+        return TSAccess(
+            url: validated.url,
+            addresses: validated.addresses,
+            peers: validated.peers,
+            online: validated.online,
+            warnings: validated.warnings
+        )
     }
 
     private static func run(

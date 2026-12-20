@@ -12,6 +12,8 @@ extern "C" {
  * Minimal zero-dependency JSON builder
  * ============================================================================ */
 
+struct tr_jv; /* forward declaration (DOM section below defines the layout) */
+
 typedef struct {
     char *buf;
     size_t len;
@@ -49,6 +51,12 @@ void tr_jb_kv_double(tr_jb_t *jb, const char *key, double val);
 void tr_jb_kv_bool(tr_jb_t *jb, const char *key, bool val);
 void tr_jb_kv_obj_begin(tr_jb_t *jb, const char *key);
 void tr_jb_kv_arr_begin(tr_jb_t *jb, const char *key);
+
+/* Recursively emit an already-parsed DOM value into the builder. Used to merge
+   settings documents without dropping sections this build does not understand.
+   A NULL value emits `null`. */
+void tr_jb_write_value(tr_jb_t *jb, const struct tr_jv *v);
+void tr_jb_kv_value(tr_jb_t *jb, const char *key, const struct tr_jv *v);
 
 /* Escape JSON string safely for inline <script> embedding (<, >, &, U+2028/2029). Caller frees. */
 char *tr_json_escape_inline_script(const char *json, size_t len, size_t *out_len);

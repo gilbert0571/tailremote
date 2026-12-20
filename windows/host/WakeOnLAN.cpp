@@ -1,3 +1,4 @@
+#include "NetworkSettings.h"
 #include "WakeOnLAN.h"
 #include <algorithm>
 #include <cctype>
@@ -90,7 +91,8 @@ bool relayWakeHttp(const std::string& dns, std::string_view mac, std::string_vie
     bodyDoc.root().set("mac", mac);
     if (!broadcast.empty()) bodyDoc.root().set("broadcast", broadcast);
     std::string body = bodyDoc.dump();
-    std::wstring headers = L"Origin: https://" + hostW + L":7443\r\nContent-Type: application/json\r\n";
+    std::wstring headers = L"Origin: https://" + hostW + L":" + std::to_wstring(tv::peerHTTPSPort()) +
+                           L"\r\nContent-Type: application/json\r\n";
 
     tv::http::RequestOptions opts;
     opts.method = L"POST";
@@ -99,7 +101,7 @@ bool relayWakeHttp(const std::string& dns, std::string_view mac, std::string_vie
     opts.body = body;
     opts.secure = true;
     opts.maxBytes = 32768;
-    auto resp = tv::http::requestDirect(hostW.c_str(), 7443, opts, 2000, 2000, 3000, 5000);
+    auto resp = tv::http::requestDirect(hostW.c_str(), int(tv::peerHTTPSPort()), opts, 2000, 2000, 3000, 5000);
     if (!resp.transportOk) {
         errOut = "Relay peer did not respond.";
         return false;

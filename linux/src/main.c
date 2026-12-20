@@ -79,6 +79,15 @@ static void print_help(void) {
         "                            Keep the current access token across on/off\n"
         "  tailremote direct unpin-token\n"
         "                            Release the fixed access token\n"
+        "  tailremote network show   Show the port layout and control plane in use\n"
+        "  tailremote network https-port <N>\n"
+        "                            Tailscale Serve HTTPS port viewers use (default: 7443)\n"
+        "  tailremote network local-port <N>\n"
+        "                            Loopback listener port (default: 7442, needs a restart)\n"
+        "  tailremote network control-url <URL|empty>\n"
+        "                            Official Tailscale, or a self-hosted Headscale base URL\n"
+        "  tailremote network cli-path <PATH|empty>\n"
+        "                            Absolute tailscale CLI path (empty = auto-discovery)\n"
         "  tailremote --version, -v    Print version\n"
         "  tailremote --help, -h       Show this help\n\n"
         "Options for 'panel':\n"
@@ -87,7 +96,8 @@ static void print_help(void) {
         "  --render-preview <out.png>  Render headless 2x HiDPI PNG screenshot and exit\n"
         "  --scale <1..4>              Scale factor for --render-preview (default: 2)\n\n"
         "Options for 'direct':\n"
-        "  --port <N>                  Direct Network listen port (default: 8444)\n\n"
+        "  --port <N>                  Direct Network listen port (default: 8443)\n\n"
+        "Defaults for 'up'/'panel' come from settings.json (see 'tailremote network').\n"
         "Options for 'up':\n"
         "  --port <N>                  Local HTTP listen port (default: 7442)\n"
         "  --https-port <N>            Tailscale Serve HTTPS port (default: 7443)\n"
@@ -216,10 +226,10 @@ typedef enum {
     DIRECT_POST_BAD_RESPONSE = 3,
 } direct_post_err_t;
 
-/* POSTs a JSON body to the local host's /api/direct control endpoint.
+/* POSTs a JSON body to a local host control endpoint (/api/direct, /api/network).
  * Returns the parsed JSON object of a 200 response, otherwise NULL with *err_out set. */
-static tr_jv_t *post_local_direct(uint16_t port, const char *json_body,
-                                  direct_post_err_t *err_out, char *err_msg, size_t err_cap) {
+static tr_jv_t *post_local_api(uint16_t port, const char *path, const char *json_body,
+                               direct_post_err_t *err_out, char *err_msg, size_t err_cap) {
     if (err_out) *err_out = DIRECT_POST_BAD_RESPONSE;
     if (err_msg && err_cap > 0) err_msg[0] = '\0';
     if (!json_body) return NULL;
@@ -250,20 +260,20 @@ static tr_jv_t *post_local_direct(uint16_t port, const char *json_body,
 
     char local_key[TR_LOCAL_KEY_HEX_LEN + 1] = {0};
     bool has_key = tr_settings_read_local_key(local_key, sizeof(local_key));
-    char req[512];
+    char req[768];
     int rlen = 0;
     if (has_key) {
         rlen = snprintf(req, sizeof(req),
-                        "POST /api/direct HTTP/1.0\r\nHost: 127.0.0.1:%u\r\n"
+                        "POST %s HTTP/1.0\r\nHost: 127.0.0.1:%u\r\n"
                         "Content-Type: application/json\r\nContent-Length: %zu\r\n"
                         "%s: %s\r\nConnection: close\r\n\r\n%s",
-                        (unsigned)port, strlen(json_body), TR_LOCAL_KEY_HEADER, local_key, json_body);
+                        path, (unsigned)port, strlen(json_body), TR_LOCAL_KEY_HEADER, local_key, json_body);
     } else {
         rlen = snprintf(req, sizeof(req),
-                        "POST /api/direct HTTP/1.0\r\nHost: 127.0.0.1:%u\r\n"
+                        "POST %s HTTP/1.0\r\nHost: 127.0.0.1:%u\r\n"
                         "Content-Type: application/json\r\nContent-Length: %zu\r\n"
                         "Connection: close\r\n\r\n%s",
-                        (unsigned)port, strlen(json_body), json_body);
+                        path, (unsigned)port, strlen(json_body), json_body);
     }
     if (rlen <= 0 || (size_t)rlen >= sizeof(req) || send(fd, req, (size_t)rlen, 0) != rlen) {
         int e = errno;
@@ -412,10 +422,12 @@ static int cmd_direct(int argc, char **argv) {
         return 2;
     }
 
-    const uint16_t local_port = 7442;
+    tr_network_settings_t net;
+    tr_network_settings_load(&net);
+    const uint16_t local_port = net.local_port;
     direct_post_err_t perr = DIRECT_POST_OK;
     char err_msg[192] = {0};
-    tr_jv_t *resp = post_local_direct(local_port, json, &perr, err_msg, sizeof(err_msg));
+    tr_jv_t *resp = post_local_api(local_port, "/api/direct", json, &perr, err_msg, sizeof(err_msg));
 
     if (!resp) {
         if (perr != DIRECT_POST_NOT_RUNNING) {
@@ -428,8 +440,10 @@ static int cmd_direct(int argc, char **argv) {
         tr_settings_load_direct(&cfg);
         if (has_enabled) cfg.enabled = want_enabled;
         if (has_port) {
-            if (!tr_settings_is_valid_direct_port((int)direct_port, local_port)) {
-                fprintf(stderr, "Direct port must be between 1024 and 65535 (excluding 7443 and 17581).\n");
+            if (!tr_settings_is_valid_direct_port((int)direct_port, local_port, &net)) {
+                char msg[192];
+                tr_settings_direct_port_requirement(local_port, &net, msg, sizeof(msg));
+                fprintf(stderr, "%s\n", msg);
                 return 1;
             }
             cfg.port = (uint16_t)direct_port;
@@ -493,6 +507,187 @@ static int cmd_direct(int argc, char **argv) {
     }
     tr_json_free(resp);
     return 0;
+}
+
+static void print_network_settings(const tr_network_settings_t *net, uint16_t direct_port) {
+    printf("HTTPS:      %u  (Tailscale Serve viewer port)\n", (unsigned)net->https_port);
+    printf("Local:      %u  (loopback listener behind the tunnel)\n", (unsigned)net->local_port);
+    printf("Direct:     %u  (LAN / VPN listener)\n", (unsigned)direct_port);
+    if (net->control_server[0]) {
+        printf("Control:    %s (self-hosted)\n", net->control_server);
+    } else {
+        printf("Control:    %s (official Tailscale)\n", TR_NET_OFFICIAL_CONTROL_SERVER);
+    }
+    if (net->tailscale_cli[0]) {
+        printf("CLI:        %s\n", net->tailscale_cli);
+    } else {
+        printf("CLI:        auto-discovered (/usr/bin, /usr/local/bin, /bin)\n");
+    }
+}
+
+static int print_network_response(tr_jv_t *resp) {
+    const tr_jv_t *net = tr_jv_get(resp, "network");
+    if (!tr_jv_is_obj(net)) return 0;
+    tr_network_settings_t settings;
+    tr_network_settings_load(&settings);
+    settings.https_port = (uint16_t)tr_jv_i64(tr_jv_get(net, "httpsPort"), settings.https_port);
+    settings.local_port = (uint16_t)tr_jv_i64(tr_jv_get(net, "localPort"), settings.local_port);
+    settings.control_server[0] = '\0';
+    const char *cs = tr_jv_str(tr_jv_get(net, "controlServer"), "");
+    if (cs) snprintf(settings.control_server, sizeof(settings.control_server), "%s", cs);
+    settings.tailscale_cli[0] = '\0';
+    const char *cli = tr_jv_str(tr_jv_get(net, "tailscaleCLI"), "");
+    if (cli) snprintf(settings.tailscale_cli, sizeof(settings.tailscale_cli), "%s", cli);
+
+    tr_direct_settings_t direct;
+    tr_settings_load_direct(&direct);
+    print_network_settings(&settings, direct.port ? direct.port : TR_DIRECT_DEFAULT_PORT);
+    const char *resolved = tr_jv_str(tr_jv_get(net, "tailscaleCLIResolved"), "");
+    if (resolved && resolved[0]) printf("CLI (live): %s\n", resolved);
+    if (tr_jv_bool(tr_jv_get(resp, "restartRequired"), false)) {
+        printf("Restart the host for the new loopback port to take effect.\n");
+    }
+    const char *warn = tr_jv_str(tr_jv_get(resp, "networkWarning"), "");
+    if (warn && warn[0]) printf("Warning:  %s\n", warn);
+    return 0;
+}
+
+static int cmd_network(int argc, char **argv) {
+    static const char *usage =
+        "Usage: tailremote network [show | https-port <N> | local-port <N> | control-url <URL|empty> | cli-path <PATH|empty>]";
+    tr_network_settings_t settings;
+    tr_network_settings_load(&settings);
+    tr_direct_settings_t direct;
+    tr_settings_load_direct(&direct);
+
+    const char *action = (argc >= 1) ? argv[0] : "show";
+    if (strcmp(action, "show") == 0) {
+        if (argc != 1) {
+            fprintf(stderr, "%s\n", usage);
+            return 2;
+        }
+        print_network_settings(&settings, direct.port ? direct.port : TR_DIRECT_DEFAULT_PORT);
+        const char *resolved = tr_tailscale_cli_path();
+        if (resolved && resolved[0]) printf("CLI (live): %s\n", resolved);
+        return 0;
+    }
+
+    bool has_https = false, has_local = false, has_control = false, has_cli = false;
+    char json[640] = {0};
+    size_t pos = 0;
+    json[pos++] = '{';
+
+    if (strcmp(action, "https-port") == 0 || strcmp(action, "local-port") == 0) {
+        if (argc != 2) {
+            fprintf(stderr, "%s\n", usage);
+            return 2;
+        }
+        char *end = NULL;
+        long v = strtol(argv[1], &end, 10);
+        if (!end || *end != '\0' || !tr_network_is_valid_port(v)) {
+            char msg[128];
+            snprintf(msg, sizeof(msg), "Port must be between %d and %d.", TR_NET_MIN_PORT, TR_NET_MAX_PORT);
+            fprintf(stderr, "%s\n", msg);
+            return 1;
+        }
+        if (strcmp(action, "https-port") == 0) {
+            has_https = true;
+            settings.https_port = (uint16_t)v;
+        } else {
+            has_local = true;
+            settings.local_port = (uint16_t)v;
+        }
+    } else if (strcmp(action, "control-url") == 0) {
+        if (argc != 2) {
+            fprintf(stderr, "%s\n", usage);
+            return 2;
+        }
+        char normalized[TR_NET_MAX_URL_LEN];
+        if (!tr_network_normalize_control_server(argv[1], normalized, sizeof(normalized))) {
+            fprintf(stderr, "Control server must be an http or https URL, for example https://headscale.example.com:8087.\n");
+            return 1;
+        }
+        has_control = true;
+        snprintf(settings.control_server, sizeof(settings.control_server), "%s", normalized);
+    } else if (strcmp(action, "cli-path") == 0) {
+        if (argc != 2) {
+            fprintf(stderr, "%s\n", usage);
+            return 2;
+        }
+        char normalized[TR_NET_MAX_CLI_LEN];
+        if (!tr_network_normalize_cli_path(argv[1], normalized, sizeof(normalized))) {
+            fprintf(stderr, "Tailscale CLI path must be an absolute path, for example /usr/bin/tailscale.\n");
+            return 1;
+        }
+        if (normalized[0] && access(normalized, X_OK) != 0) {
+            fprintf(stderr, "No executable tailscale CLI at %s.\n", normalized);
+            return 1;
+        }
+        has_cli = true;
+        snprintf(settings.tailscale_cli, sizeof(settings.tailscale_cli), "%s", normalized);
+    } else {
+        fprintf(stderr, "Unknown network subcommand: %s\n%s\n", action, usage);
+        return 2;
+    }
+
+    if (settings.https_port == settings.local_port) {
+        fprintf(stderr, "The HTTPS port and the loopback port must differ.\n");
+        return 1;
+    }
+    uint16_t direct_port = direct.port ? direct.port : TR_DIRECT_DEFAULT_PORT;
+    if (settings.https_port == direct_port || settings.local_port == direct_port) {
+        char msg[192];
+        tr_settings_direct_port_requirement(settings.local_port, &settings, msg, sizeof(msg));
+        fprintf(stderr, "%s\n", msg);
+        return 1;
+    }
+
+    if (has_https) {
+        int r = snprintf(json + pos, sizeof(json) - pos, "%s\"httpsPort\":%u", pos > 1 ? "," : "",
+                         (unsigned)settings.https_port);
+        if (r < 0 || (size_t)r >= sizeof(json) - pos) return 1;
+        pos += (size_t)r;
+    }
+    if (has_local) {
+        int r = snprintf(json + pos, sizeof(json) - pos, "%s\"localPort\":%u", pos > 1 ? "," : "",
+                         (unsigned)settings.local_port);
+        if (r < 0 || (size_t)r >= sizeof(json) - pos) return 1;
+        pos += (size_t)r;
+    }
+    if (has_control) {
+        int r = snprintf(json + pos, sizeof(json) - pos, "%s\"controlServer\":\"%s\"",
+                         pos > 1 ? "," : "", settings.control_server);
+        if (r < 0 || (size_t)r >= sizeof(json) - pos) return 1;
+        pos += (size_t)r;
+    }
+    if (has_cli) {
+        int r = snprintf(json + pos, sizeof(json) - pos, "%s\"tailscaleCLI\":\"%s\"",
+                         pos > 1 ? "," : "", settings.tailscale_cli);
+        if (r < 0 || (size_t)r >= sizeof(json) - pos) return 1;
+        pos += (size_t)r;
+    }
+    json[pos++] = '}';
+
+    direct_post_err_t perr = DIRECT_POST_OK;
+    char err_msg[192] = {0};
+    tr_jv_t *resp = post_local_api(settings.local_port, "/api/network", json, &perr, err_msg,
+                                   sizeof(err_msg));
+    if (!resp) {
+        if (perr != DIRECT_POST_NOT_RUNNING) {
+            fprintf(stderr, "%s\n", err_msg[0] ? err_msg : "Could not update network settings.");
+            return 1;
+        }
+        if (!tr_network_settings_save(&settings)) {
+            fprintf(stderr, "Failed to save network settings.\n");
+            return 1;
+        }
+        print_network_settings(&settings, direct_port);
+        printf("Restart TailRemote for the change to take effect.\n");
+        return 0;
+    }
+    int rc = print_network_response(resp);
+    tr_json_free(resp);
+    return rc;
 }
 
 static bool has_executable_in_path(const char *name) {
@@ -618,7 +813,9 @@ static const char *detect_platform_tag(const tr_jv_t *status_root) {
 }
 
 static int cmd_status(int argc, char **argv) {
-    uint16_t port = 7442;
+    tr_network_settings_t net;
+    tr_network_settings_load(&net);
+    uint16_t port = net.local_port;
     for (int i = 0; i < argc; ++i) {
         if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
             int v = atoi(argv[++i]);
@@ -647,6 +844,20 @@ static int cmd_status(int argc, char **argv) {
 
     const char *url = tr_jv_str(tr_jv_get(root, "url"), "");
     printf("URL:        %s\n", url[0] ? url : "(unavailable)");
+
+    const tr_jv_t *net_obj = tr_jv_get(root, "network");
+    if (tr_jv_is_obj(net_obj)) {
+        printf("Network:    tailscale https=:%lld, host=:%lld, direct=:%lld\n",
+               (long long)tr_jv_i64(tr_jv_get(net_obj, "httpsPort"), 0),
+               (long long)tr_jv_i64(tr_jv_get(net_obj, "localPort"), 0),
+               (long long)tr_jv_i64(tr_jv_get(net_obj, "directPort"), 0));
+        printf("Control:    %s\n",
+               tr_jv_str(tr_jv_get(net_obj, "controlServerDisplay"), TR_NET_OFFICIAL_CONTROL_SERVER));
+        const char *cli = tr_jv_str(tr_jv_get(net_obj, "tailscaleCLIResolved"), "");
+        if (cli && cli[0]) printf("Tailscale:  cli=%s\n", cli);
+    }
+    const char *net_warn = tr_jv_str(tr_jv_get(root, "networkWarning"), "");
+    if (net_warn && net_warn[0]) printf("NetWarn:    %s\n", net_warn);
 
     const tr_jv_t *direct = tr_jv_get(root, "direct");
     bool direct_enabled = tr_jv_bool(tr_jv_get(direct, "enabled"), false);
@@ -798,8 +1009,17 @@ static int cmd_status(int argc, char **argv) {
 static int cmd_up(int argc, char **argv) {
     tr_host_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.port = 7442;
-    cfg.https_port = TR_TS_DEFAULT_HTTPS_PORT;
+
+    /* Settings first, flags second: `tailremote network ...` is the documented way to
+       change this machine's layout, explicit flags still override for one-off runs. */
+    tr_network_settings_t net;
+    tr_network_settings_load(&net);
+    cfg.port = net.local_port;
+    cfg.https_port = net.https_port;
+    tr_tailscale_set_cli_path(net.tailscale_cli);
+    if (net.control_server[0]) {
+        printf("Control plane: %s (self-hosted)\n", net.control_server);
+    }
 
     char default_web[PATH_MAX];
     resolve_default_web_dir(default_web, sizeof(default_web));
@@ -883,7 +1103,9 @@ static int cmd_up(int argc, char **argv) {
 static int cmd_panel(int argc, char **argv) {
     tr_panel_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.host_port = 7442;
+    tr_network_settings_t net;
+    tr_network_settings_load(&net);
+    cfg.host_port = net.local_port;
     cfg.preview_scale = 2;
 
     for (int i = 0; i < argc; ++i) {
@@ -978,6 +1200,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "direct") == 0) {
         return cmd_direct(argc - 2, argv + 2);
+    }
+    if (strcmp(argv[1], "network") == 0) {
+        return cmd_network(argc - 2, argv + 2);
     }
     fprintf(stderr, "Unknown command: %s\n\n", argv[1]);
     print_help();

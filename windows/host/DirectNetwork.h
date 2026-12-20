@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include "Json.h"
+#include "NetworkSettings.h"
 #include <optional>
 #include <string>
 #include <string_view>
@@ -9,7 +10,7 @@
 namespace tv {
 
 struct DirectConfig {
-    static constexpr uint16_t kDefaultPort = 8444;
+    static constexpr uint16_t kDefaultPort = 8443;
     bool enabled = false;
     bool tokenPinned = false;
     uint16_t port = kDefaultPort;
@@ -27,7 +28,11 @@ inline constexpr std::string_view kManualDirectTokenRequirement =
 inline constexpr std::string_view kDirectPinnedTokenConflict =
     "Access token is fixed. Release the fixed token before generating a new one.";
 
+// Port rules. The 4-argument form adds the configured Tailscale Serve HTTPS port, the
+// loopback listener port and the live host listener port to the reserved set; the
+// single-argument form keeps the built-in defaults (7443 / 17581).
 bool isValidDirectPort(int port);
+bool isValidDirectPort(int port, uint16_t httpsPort, uint16_t localPort, uint16_t hostPort = 0);
 std::string generateDirectToken(std::string* err = nullptr);
 bool isShortDirectToken(std::string_view token);
 std::string normalizeShortDirectCandidate(std::string_view candidate);
@@ -37,7 +42,9 @@ std::optional<std::string> normalizedManualDirectToken(std::string_view candidat
 bool directTokenMatches(std::string_view candidate, std::string_view expected);
 bool constantTimeEqual(std::string_view a, std::string_view b);
 
+// `net` (optional) carries the configured port layout used to validate a saved port.
 DirectConfig loadDirectConfig();
+DirectConfig loadDirectConfig(const NetworkConfig& net);
 bool saveDirectConfig(const DirectConfig& cfg, std::string* err = nullptr);
 
 bool isExcludedDirectIPv4(std::string_view ip);
