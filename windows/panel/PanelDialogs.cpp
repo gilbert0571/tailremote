@@ -11,6 +11,30 @@ DialogState dialogs{};
 void applyPortFromPopover() {
     if (!dialogs.portWindow || dialogs.portApplying)
         return;
+    if (dialogs.portTokenMode) {
+        auto normalized = tv::normalizedManualDirectToken(utf8(getText(dialogs.portEdit)));
+        if (!normalized.has_value()) {
+            dialogs.portHintText = T(tv::i18n::Key::DirectInvalidToken);
+            dialogs.portHintError = true;
+            InvalidateRect(dialogs.portWindow, nullptr, FALSE);
+            return;
+        }
+        const std::wstring tokenText = wide(*normalized);
+        if (tokenText == model.directToken) {
+            DestroyWindow(dialogs.portWindow);
+            return;
+        }
+        dialogs.portApplying = true;
+        model.directToken = tokenText;
+        // Setting a token by hand always fixes it, matching the host behaviour.
+        model.directTokenPinned = true;
+        render();
+        DestroyWindow(dialogs.portWindow);
+        auto doc = tv::MutJsonDoc::object();
+        doc.root().set("token", *normalized);
+        sendDirectAction(doc.dump());
+        return;
+    }
     auto txt = getText(dialogs.portEdit);
     wchar_t *end = nullptr;
     auto portVal = std::wcstoul(txt.c_str(), &end, 10);
@@ -98,13 +122,16 @@ void paintPortPopover(HWND w) {
         theme.d2dRT->Clear(d2dColor(theme.card));
 
         float pad = pxf(14.0f);
-        drawText(T(tv::i18n::Key::DirectPortPopoverTitle), theme.fmtSemiBold.Get(), pad, pxf(12.0f),
-                 float(cw) - pad * 2.0f, pxf(18.0f), theme.ink);
+        drawText(T(dialogs.portTokenMode ? tv::i18n::Key::DirectTokenPopoverTitle : tv::i18n::Key::DirectPortPopoverTitle),
+                 theme.fmtSemiBold.Get(), pad, pxf(12.0f), float(cw) - pad * 2.0f, pxf(18.0f), theme.ink);
 
         // Rounded frame behind portEdit
-        fillRoundRect(pad, pxf(36.0f), pxf(122.0f), pxf(28.0f), pxf(7.0f), theme.bg, theme.line, 1.0f, 1.0f);
+        float frameW = dialogs.portTokenMode ? (float(cw) - pad * 2.0f) : pxf(122.0f);
+        fillRoundRect(pad, pxf(36.0f), frameW, pxf(28.0f), pxf(7.0f), theme.bg, theme.line, 1.0f, 1.0f);
 
-        std::wstring hint = dialogs.portHintText.empty() ? T(tv::i18n::Key::DirectPortHint) : dialogs.portHintText;
+        std::wstring hint = !dialogs.portHintText.empty()
+            ? dialogs.portHintText
+            : T(dialogs.portTokenMode ? tv::i18n::Key::DirectTokenHint : tv::i18n::Key::DirectPortHint);
         if (theme.dwFactory && theme.fmtSmall) {
             ComPtr<IDWriteTextLayout> layout;
             if (SUCCEEDED(theme.dwFactory->CreateTextLayout(hint.c_str(), UINT32(hint.size()), theme.fmtSmall.Get(),
@@ -138,8 +165,13 @@ void layoutPortControls(HWND w, int s) {
     auto mv = [&](HWND h, int x, int y, int cw, int ch) {
         if (h) MoveWindow(h, dpx(x), dpx(y), dpx(cw), dpx(ch), TRUE);
     };
-    mv(dialogs.portEdit, 21, 41, 108, 18);
-    mv(dialogs.portApplyBtn, 144, 36, 90, 28);
+    if (dialogs.portTokenMode) {
+        mv(dialogs.portEdit, 21, 41, 278, 18);
+        mv(dialogs.portApplyBtn, 216, 110, 90, 28);
+    } else {
+        mv(dialogs.portEdit, 21, 41, 108, 18);
+        mv(dialogs.portApplyBtn, 144, 36, 90, 28);
+    }
     InvalidateRect(w, nullptr, TRUE);
 }
 } // namespace
@@ -148,10 +180,16 @@ LRESULT CALLBACK portProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
     switch (msg) {
     case WM_CREATE: {
         applyPopoverDwmStyle(w);
-        auto curPort = std::to_wstring(model.directPort);
-        dialogs.portEdit = CreateWindowExW(0, L"EDIT", curPort.c_str(),
-                                           WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER | ES_AUTOHSCROLL,
+        const bool tokenMode = dialogs.portTokenMode;
+        auto initialText = tokenMode ? model.directToken : std::to_wstring(model.directPort);
+        dialogs.portEdit = CreateWindowExW(0, L"EDIT", initialText.c_str(),
+                                           WS_CHILD | WS_VISIBLE | WS_TABSTOP | (tokenMode ? 0 : ES_NUMBER) |
+                                               ES_AUTOHSCROLL,
                                            0, 0, 1, 1, w, (HMENU)(INT_PTR)PortEdit, GetModuleHandleW(nullptr), nullptr);
+        if (tokenMode) {
+            auto cue = T(tv::i18n::Key::DirectTokenPlaceholder);
+            SendMessageW(dialogs.portEdit, 0x1501 /*EM_SETCUEBANNER*/, TRUE, LPARAM(cue.c_str()));
+        }
         dialogs.portApplyBtn = CreateWindowExW(0, L"BUTTON", T(tv::i18n::Key::DirectApplyBtn).c_str(),
                                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 1, 1, w,
                                                (HMENU)(INT_PTR)PortApply, GetModuleHandleW(nullptr), nullptr);
@@ -202,7 +240,8 @@ LRESULT CALLBACK portProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
     return DefWindowProcW(w, msg, a, b);
 }
 
-void openPortPopover() {
+namespace {
+void openDirectPopover(int anchorId, bool tokenMode) {
     if (dialogs.portWindow) {
         DestroyWindow(dialogs.portWindow);
         return;
@@ -210,16 +249,26 @@ void openPortPopover() {
     dialogs.portApplying = false;
     dialogs.portHintText.clear();
     dialogs.portHintError = false;
-    RECT pr = controlScreenRect(DirPortPill);
+    dialogs.portTokenMode = tokenMode;
+    RECT pr = controlScreenRect(anchorId);
     MONITORINFO mi{sizeof mi};
     GetMonitorInfoW(MonitorFromWindow(mainWindow, MONITOR_DEFAULTTONEAREST), &mi);
-    int w = px(248), h = px(110);
+    int w = tokenMode ? px(320) : px(248), h = tokenMode ? px(152) : px(110);
     int x = std::clamp<int>(pr.left, mi.rcWork.left + 6, mi.rcWork.right - w - 6);
     int y = pr.bottom + px(6);
     if (y + h > mi.rcWork.bottom - 6)
         y = std::max<int>(mi.rcWork.top + 6, pr.top - h - px(6));
     dialogs.portWindow = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, portClass, L"", WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
                                          x, y, w, h, mainWindow, nullptr, GetModuleHandleW(nullptr), nullptr);
+}
+} // namespace
+
+void openPortPopover() {
+    openDirectPopover(DirPortPill, false);
+}
+
+void openTokenPopover() {
+    openDirectPopover(DirTokenPill, true);
 }
 
 // --- Virtual Display Driver Install Dialog ---

@@ -259,6 +259,67 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, int scale,
                                        l->direct_addr.w, l->direct_addr.h, &f_hint, pal->fg_muted);
             }
 
+            /* Access token row: clickable token pill + labeled "Fix token" / "Fixed" button */
+            {
+                const char *pin_label = st->direct_token_pinned ? "Fixed" : "Fix token";
+                double pin_lw = 0.0, pin_lh = 0.0;
+                tr_panel_measure_text(g, cr, pin_label, &f_pbtn, 140.0, &pin_lw, &pin_lh);
+                double pin_w = 11.0 + 12.0 + 5.0 + pin_lw + 12.0;
+                if (pin_w < 76.0) pin_w = 76.0;
+                double row_y = l->direct_addr.y + l->direct_addr.h + 6.0;
+                double tk_w = l->direct_addr.w - pin_w - 8.0;
+                if (tk_w < 64.0) tk_w = 64.0;
+                l->direct_token_pill = (tr_rect_t){ l->direct_addr.x, row_y, tk_w, 24.0 };
+                l->direct_pin = (tr_rect_t){ l->direct_addr.x + l->direct_addr.w - pin_w, row_y, pin_w, 24.0 };
+
+                char tok_txt[72];
+                if (st->token_editing) {
+                    snprintf(tok_txt, sizeof(tok_txt), "%s|", st->token_buf);
+                } else if (st->direct_token[0]) {
+                    snprintf(tok_txt, sizeof(tok_txt), "%s", st->direct_token);
+                } else {
+                    snprintf(tok_txt, sizeof(tok_txt), "none");
+                }
+                bool tok_hot = (hovered.kind == TR_HIT_DIRECT_TOKEN);
+                tr_rgba_t tbg = st->token_editing ? pal->bg
+                              : tok_hot          ? pal->hover
+                                                 : pal->seg_track;
+                tr_rgba_t tbd = st->token_editing ? (st->token_err ? pal->warning : pal->accent)
+                              : tok_hot           ? pal->border_strong
+                                                  : pal->border;
+                tr_rgba_t tfg = st->token_editing ? pal->fg
+                              : (tok_hot || st->direct_token[0]) ? pal->fg
+                                                                 : pal->fg_muted;
+                tr_panel_fill_stroke_rounded_rect(g, cr, l->direct_token_pill.x, l->direct_token_pill.y,
+                                                  l->direct_token_pill.w, l->direct_token_pill.h, 8.0,
+                                                  tbg, tbd, st->token_editing ? 1.5 : 1.0);
+                tr_panel_draw_text_box(g, cr, tok_txt, l->direct_token_pill.x + 8.0, l->direct_token_pill.y,
+                                       l->direct_token_pill.w - 16.0, l->direct_token_pill.h, &f_mono, tfg);
+
+                bool pin_hot = (hovered.kind == TR_HIT_DIRECT_PIN);
+                bool pin_prs = (pressed.kind == TR_HIT_DIRECT_PIN);
+                if (st->direct_token_pinned) {
+                    tr_panel_fill_stroke_rounded_rect(g, cr, l->direct_pin.x, l->direct_pin.y,
+                                                      l->direct_pin.w, l->direct_pin.h, 8.0,
+                                                      pin_prs ? pal->emerald_border : pal->emerald_bg,
+                                                      pin_hot ? pal->emerald : pal->emerald_border, 1.0);
+                    tr_panel_draw_icon_pin(g, cr, l->direct_pin.x + 12.0, l->direct_pin.y + 12.0,
+                                           true, pal->emerald);
+                    tr_panel_draw_text_box(g, cr, pin_label, l->direct_pin.x + 23.0, l->direct_pin.y,
+                                           l->direct_pin.w - 29.0, l->direct_pin.h, &f_pbtn, pal->emerald_fg);
+                } else {
+                    tr_panel_fill_stroke_rounded_rect(g, cr, l->direct_pin.x, l->direct_pin.y,
+                                                      l->direct_pin.w, l->direct_pin.h, 8.0,
+                                                      pin_prs ? pal->press : pin_hot ? pal->hover : tr_panel_rgba_with_alpha(pal->fg, 0.05),
+                                                      pin_hot ? pal->border_strong : pal->border, 1.0);
+                    tr_panel_draw_icon_pin(g, cr, l->direct_pin.x + 12.0, l->direct_pin.y + 12.0,
+                                           false, pin_hot ? pal->fg : pal->fg_secondary);
+                    tr_panel_draw_text_box(g, cr, pin_label, l->direct_pin.x + 23.0, l->direct_pin.y,
+                                           l->direct_pin.w - 29.0, l->direct_pin.h, &f_pbtn,
+                                           pin_hot ? pal->fg : pal->fg_secondary);
+                }
+            }
+
             /* Direct Copy Link button (or Fix with AI when Direct Network has an error / no URL) */
             bool has_durl = (st->direct_url[0] != '\0' && st->direct_error[0] == '\0');
             tr_hit_kind_t dhit = has_durl ? TR_HIT_DIRECT_COPY : TR_HIT_AI_FIX;
@@ -266,16 +327,19 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, int scale,
                                            has_durl && (now_ms < st->direct_copied_until_ms),
                                            st->has_ai_cli, hovered.kind == dhit, pressed.kind == dhit);
 
-            /* Rotate Token icon button */
-            bool rot_hot = (hovered.kind == TR_HIT_DIRECT_ROTATE);
-            bool rot_prs = (pressed.kind == TR_HIT_DIRECT_ROTATE);
+            /* Rotate Token icon button (disabled while the access token is fixed) */
+            bool rot_locked = st->direct_token_pinned;
+            bool rot_hot = (!rot_locked && hovered.kind == TR_HIT_DIRECT_ROTATE);
+            bool rot_prs = (!rot_locked && pressed.kind == TR_HIT_DIRECT_ROTATE);
             tr_panel_fill_stroke_rounded_rect(g, cr, l->direct_rotate.x, l->direct_rotate.y,
                                               l->direct_rotate.w, l->direct_rotate.h, 8.0,
-                                              rot_prs ? pal->press : rot_hot ? pal->hover : tr_panel_rgba_with_alpha(pal->fg, 0.05),
-                                              rot_hot ? pal->border_strong : pal->border, 1.0);
+                                              rot_locked ? tr_panel_rgba_with_alpha(pal->fg, 0.03)
+                                                         : rot_prs ? pal->press : rot_hot ? pal->hover : tr_panel_rgba_with_alpha(pal->fg, 0.05),
+                                              rot_locked ? tr_panel_rgba_with_alpha(pal->border, 0.5)
+                                                         : rot_hot ? pal->border_strong : pal->border, 1.0);
             tr_panel_draw_icon_refresh(g, cr, l->direct_rotate.x + l->direct_rotate.w * 0.5,
                                        l->direct_rotate.y + l->direct_rotate.h * 0.5,
-                                       rot_hot ? pal->fg : pal->fg_secondary);
+                                       rot_locked ? pal->fg_muted : rot_hot ? pal->fg : pal->fg_secondary);
 
             /* Direct QR Code Badge */
             if (st->direct_qr_valid) {

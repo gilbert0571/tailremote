@@ -159,7 +159,8 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
     std::fprintf(stdout, "URL:      %s\n", url.empty() ? "(unavailable)" : url.c_str());
     if (directEnabled) {
         auto d = status["direct"];
-        std::fprintf(stdout, "Direct:   enabled (port %d)\n", d.i32("port", int(DirectConfig::kDefaultPort)));
+        std::fprintf(stdout, "Direct:   enabled (port %d%s)\n", d.i32("port", int(DirectConfig::kDefaultPort)),
+                     d.boolean("tokenPinned", false) ? ", token fixed" : "");
         d["urls"].forEachArray([](JsonVal u) {
             if (u.isString()) std::fprintf(stdout, "  - %s\n", u.str().c_str());
         });

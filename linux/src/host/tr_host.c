@@ -125,7 +125,13 @@ bool tr_host_is_short_direct_token(const char *token) {
 bool tr_host_direct_token_matches(const char *candidate, const char *expected) {
     if (!candidate || !expected || !expected[0]) return false;
     if (!tr_host_is_short_direct_token(expected)) {
-        return tailhttp_const_time_eq(candidate, expected);
+        if (tailhttp_const_time_eq(candidate, expected)) return true;
+        /* Manually chosen tokens are always uppercase, so let viewers type them the way
+           they would type a generated code: any letter case, separators ignored. */
+        if (!tr_settings_is_valid_manual_token(expected)) return false;
+        char typed[TR_MANUAL_TOKEN_MAX_LEN + 1];
+        if (!tr_settings_normalize_manual_token(candidate, typed, sizeof(typed))) return false;
+        return tailhttp_const_time_eq(typed, expected);
     }
     char norm[64];
     size_t n = 0;
@@ -500,6 +506,7 @@ tr_host_t *tr_host_create(const tr_host_config_t *cfg) {
         if (ds.token[0]) {
             snprintf(host->direct_token, sizeof(host->direct_token), "%s", ds.token);
         }
+        host->direct_token_pinned = ds.token_pinned;
     }
     if (cfg->direct_token && cfg->direct_token[0]) {
         snprintf(host->direct_token, sizeof(host->direct_token), "%s", cfg->direct_token);

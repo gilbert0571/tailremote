@@ -28,6 +28,7 @@ struct HubState: Equatable {
     let directEnabled: Bool
     let directPort: UInt16
     let directToken: String
+    let directTokenPinned: Bool
     let directInterfaces: [DirectNetworkInterface]
     let selectedDirectAddress: String
     let directError: String?
@@ -155,6 +156,9 @@ final class HubViewModel {
     var directToken = "" {
         didSet { if directToken != oldValue { notifyChange() } }
     }
+    var directTokenPinned = false {
+        didSet { if directTokenPinned != oldValue { notifyChange() } }
+    }
     var directInterfaces: [DirectNetworkInterface] = [] {
         didSet { if directInterfaces != oldValue { notifyChange() } }
     }
@@ -259,6 +263,7 @@ final class HubViewModel {
             directEnabled: directEnabled,
             directPort: directPort,
             directToken: directToken,
+            directTokenPinned: directTokenPinned,
             directInterfaces: directInterfaces,
             selectedDirectAddress: selectedDirectAddress,
             directError: directError,
@@ -309,6 +314,7 @@ final class HubViewModel {
             }
             directPort = host.directConfig.port
             directToken = host.directConfig.token
+            directTokenPinned = host.directConfig.tokenPinned
             directError = host.directError
             let ifaces = DirectNetwork.interfaces()
             directInterfaces = ifaces
@@ -464,6 +470,7 @@ final class HubViewModel {
                 self.performBatch {
                     self.directPort = self.host.directConfig.port
                     self.directToken = self.host.directConfig.token
+                    self.directTokenPinned = self.host.directConfig.tokenPinned
                     self.directError = self.host.directError
                 }
             case .failure(let error):
@@ -480,6 +487,31 @@ final class HubViewModel {
                 NSLog("TailRemote Direct Network: %@", error.localizedDescription)
             }
             self?.refreshLocal()
+        }
+    }
+
+    /// Fixes or releases the access token. A fixed token is reused when Direct Network is
+    /// switched off and on again, and it is never replaced by a rotation.
+    func setDirectTokenPinned(_ pinned: Bool) {
+        host.updateDirect(pinned: pinned) { [weak self] result in
+            if case .failure(let error) = result {
+                NSLog("TailRemote Direct Network: %@", error.localizedDescription)
+            }
+            self?.refreshLocal()
+        }
+    }
+
+    func setDirectToken(_ rawToken: String, completion: @escaping @MainActor (String?) -> Void) {
+        guard let token = DirectNetworkConfig.normalizedManualToken(rawToken) else {
+            completion(AppLanguage.shared.t("direct.tokenInvalid"))
+            return
+        }
+        host.updateDirect(token: token) { [weak self] result in
+            self?.refreshLocal()
+            switch result {
+            case .success: completion(nil)
+            case .failure(let error): completion(error.localizedDescription)
+            }
         }
     }
 

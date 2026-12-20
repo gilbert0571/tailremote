@@ -176,20 +176,38 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
     const tr_jv_t *en_val = tr_jv_get(body, "enabled");
     const tr_jv_t *port_val = tr_jv_get(body, "port");
+    const tr_jv_t *token_val = tr_jv_get(body, "token");
+    const tr_jv_t *pinned_val = tr_jv_get(body, "pinned");
     bool want_rotate = tr_jv_bool(tr_jv_get(body, "rotate"), false) ||
                        tr_jv_bool(tr_jv_get(body, "rotateToken"), false);
     bool has_enabled = (en_val != NULL);
     bool want_enabled = has_enabled ? tr_jv_bool(en_val, false) : false;
     bool has_port = (port_val != NULL);
+    bool has_token = (token_val != NULL);
+    bool has_pinned = (pinned_val != NULL);
+    bool want_pinned = has_pinned ? tr_jv_bool(pinned_val, false) : false;
     uint16_t main_port = host->http ? tailhttp_port(host->http) : host->cfg.port;
     uint16_t parsed_port = 0;
     bool port_ok = !has_port || tr_settings_parse_direct_port_jv(port_val, main_port, &parsed_port);
+
+    char manual_tok[65];
+    manual_tok[0] = '\0';
+    bool manual_tok_ok = true;
+    if (has_token) {
+        const char *raw_tok = tr_jv_str(token_val, NULL);
+        manual_tok_ok = raw_tok != NULL &&
+                        tr_settings_normalized_manual_token(raw_tok, manual_tok, sizeof(manual_tok));
+    }
     tr_json_free(body);
 
     if (!port_ok) {
         tailhttp_send_error(conn, 400,
                             "Port must be between 1024 and 65535 (excluding 7443 and 17581).",
                             NULL, false);
+        return;
+    }
+    if (!manual_tok_ok) {
+        tailhttp_send_error(conn, 400, TR_MANUAL_TOKEN_REQUIREMENT, NULL, false);
         return;
     }
 
@@ -199,21 +217,54 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     bool direct_mode = host->cfg.direct_mode;
     bool was_enabled = (host->direct_http != NULL);
     uint16_t prev_port = host->direct_port ? host->direct_port : TR_DIRECT_DEFAULT_PORT;
+    char prev_tok[65];
+    snprintf(prev_tok, sizeof(prev_tok), "%s", host->direct_token);
+    bool was_pinned = host->direct_token_pinned;
     char cand_tok[65];
     snprintf(cand_tok, sizeof(cand_tok), "%s", host->direct_token);
     pthread_mutex_unlock(&host->mu);
 
+    uint16_t target_port = has_port ? parsed_port : prev_port;
+    bool port_changed = has_port && (target_port != prev_port);
+    bool next_enabled = direct_mode ? true : (has_enabled ? want_enabled : was_enabled);
+    bool next_pinned = was_pinned;
+
+    /* A hand-picked token is only useful if it survives restarts, so setting one pins it. */
+    if (has_token) {
+        snprintf(cand_tok, sizeof(cand_tok), "%s", manual_tok);
+        next_pinned = true;
+    }
+    if (has_pinned) {
+        if (want_pinned && !cand_tok[0] &&
+            tr_host_generate_direct_token(cand_tok, sizeof(cand_tok)) != 0) {
+            pthread_mutex_unlock(&host->direct_ctrl_mu);
+            tailhttp_send_error(conn, 500, "Failed to generate Direct Network token.", NULL, false);
+            return;
+        }
+        next_pinned = want_pinned;
+    }
     if (want_rotate) {
+        if (next_pinned) {
+            pthread_mutex_unlock(&host->direct_ctrl_mu);
+            tailhttp_send_error(conn, 409,
+                                "Access token is fixed. Release the fixed token before generating a new one.",
+                                NULL, false);
+            return;
+        }
+        if (tr_host_generate_direct_token(cand_tok, sizeof(cand_tok)) != 0) {
+            pthread_mutex_unlock(&host->direct_ctrl_mu);
+            tailhttp_send_error(conn, 500, "Failed to generate Direct Network token.", NULL, false);
+            return;
+        }
+    } else if (next_enabled && !cand_tok[0]) {
         if (tr_host_generate_direct_token(cand_tok, sizeof(cand_tok)) != 0) {
             pthread_mutex_unlock(&host->direct_ctrl_mu);
             tailhttp_send_error(conn, 500, "Failed to generate Direct Network token.", NULL, false);
             return;
         }
     }
+    bool token_changed = (strcmp(cand_tok, prev_tok) != 0);
 
-    uint16_t target_port = has_port ? parsed_port : prev_port;
-    bool port_changed = has_port && (target_port != prev_port);
-    bool next_enabled = direct_mode ? true : (has_enabled ? want_enabled : was_enabled);
     bool need_start = !direct_mode && next_enabled && (!was_enabled || port_changed);
 
     tailhttp_server_t *new_srv = NULL;
@@ -239,6 +290,7 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
         ds.enabled = next_enabled;
         ds.port = target_port;
         snprintf(ds.token, sizeof(ds.token), "%s", cand_tok);
+        ds.token_pinned = next_pinned;
         if (!tr_settings_save_direct(&ds)) {
             if (new_srv) {
                 tailhttp_stop(new_srv);
@@ -257,6 +309,7 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
 
     pthread_mutex_lock(&host->mu);
     snprintf(host->direct_token, sizeof(host->direct_token), "%s", cand_tok);
+    host->direct_token_pinned = next_pinned;
     if (!direct_mode) {
         if (new_srv) {
             to_stop = host->direct_http;
@@ -269,7 +322,7 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
         host->direct_want_enabled = next_enabled;
         host->direct_error[0] = '\0';
     }
-    if (want_rotate || port_changed || (has_enabled && !want_enabled)) {
+    if (want_rotate || token_changed || port_changed || (has_enabled && !want_enabled)) {
         auth_clear_all_failures_locked(host);
         host->direct_auth_gen++;
         for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
@@ -310,6 +363,7 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     tr_jb_kv_bool(&jb, "enabled", enabled);
     tr_jb_kv_uint(&jb, "port", port);
     tr_jb_kv_str(&jb, "token", cand_tok);
+    tr_jb_kv_bool(&jb, "tokenPinned", next_pinned);
     tr_jb_obj_end(&jb);
     size_t jlen = 0;
     char *json = tr_jb_take(&jb, &jlen);

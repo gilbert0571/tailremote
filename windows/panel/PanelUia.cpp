@@ -7,7 +7,8 @@ namespace {
 
 std::vector<int> visibleInteractiveIds() {
     std::vector<int> ids{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
-                         TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
+                         TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirTokenPill, DirPinBtn,
+                         DirCopyBtn, DirResetBtn};
     for (int id = FirstPeer; id < int(controls.size()); ++id) ids.push_back(id);
     ids.insert(ids.end(), {FooterVersion, RemoteUnlock, Login});
     std::erase_if(ids, [](int id) { return id < 0 || id >= int(controls.size()) || !controls[id].visible; });
@@ -39,6 +40,8 @@ std::wstring automationIdFor(int id) {
     case DirCopyBtn:    return L"DirCopyBtn";
     case DirResetBtn:   return L"DirResetBtn";
     case DirPortPill:   return L"DirPortPill";
+    case DirTokenPill:  return L"DirTokenPill";
+    case DirPinBtn:     return L"DirPinBtn";
     case DirAddrCombo:  return L"DirAddrCombo";
     case FooterVersion: return L"FooterVersion";
     case RemoteUnlock:  return L"RemoteUnlock";
@@ -60,7 +63,11 @@ std::wstring nameFor(int id) {
     case WinMinBtn:    return L"Minimize";
     case WinCloseBtn:  return L"Close";
     case DirToggle:    return T(tv::i18n::Key::DirectCardTitle);
-    case DirResetBtn:  return T(tv::i18n::Key::DirectRotateTooltip);
+    case DirResetBtn:  return model.directTokenPinned ? T(tv::i18n::Key::DirectRotateTooltipPinned)
+                                                       : T(tv::i18n::Key::DirectRotateTooltip);
+    case DirTokenPill: return T(tv::i18n::Key::DirectTokenTitle);
+    // DirPinBtn keeps its visible label ("Fix token" / "Fixed") as the accessible name, like the other
+    // text buttons; the pinned state is carried by the label itself and by its tooltip.
     default: break;
     }
     if (id >= FirstPeer && size_t(id - FirstPeer) < peers.size()) {

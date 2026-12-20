@@ -261,6 +261,7 @@ static void action_toggle_direct(tr_wl_panel_t *p) {
         return;
     }
     p->state.port_editing = false;
+    p->state.token_editing = false;
     bool next = !p->state.direct_enabled;
     const char *payload = next ? "{\"enabled\":true}" : "{\"enabled\":false}";
     char err[128] = {0};
@@ -328,6 +329,74 @@ void tr_panel_action_commit_port_edit(tr_wl_panel_t *p) {
     tr_panel_show_toast(p, "Direct Network port updated", 1800);
 }
 
+static void action_start_token_edit(tr_wl_panel_t *p) {
+    p->state.token_editing = true;
+    p->state.token_err = false;
+    snprintf(p->state.token_buf, sizeof(p->state.token_buf), "%s", p->state.direct_token);
+    p->dirty = true;
+}
+
+void tr_panel_action_commit_token_edit(tr_wl_panel_t *p) {
+    if (!p->state.token_editing) return;
+
+    char token[TR_MANUAL_TOKEN_MAX_LEN + 1];
+    if (!tr_settings_normalized_manual_token(p->state.token_buf, token, sizeof(token))) {
+        p->state.token_err = true;
+        tr_panel_show_toast(p, TR_MANUAL_TOKEN_REQUIREMENT, 3200);
+        return;
+    }
+    if (strcmp(token, p->state.direct_token) == 0) {
+        p->state.token_editing = false;
+        p->state.token_err = false;
+        p->dirty = true;
+        return;
+    }
+    if (p->cfg.fuzz_steps > 0) {
+        snprintf(p->state.direct_token, sizeof(p->state.direct_token), "%s", token);
+        p->state.direct_token_pinned = true;
+        p->state.token_editing = false;
+        p->state.token_err = false;
+        tr_panel_update_direct_url_and_qr(&p->state);
+        p->dirty = true;
+        return;
+    }
+    if (!p->state.host_running || p->state.host_port == 0) {
+        tr_panel_show_toast(p, "TailRemote host is not running", 2000);
+        return;
+    }
+    char payload[64];
+    snprintf(payload, sizeof(payload), "{\"token\":\"%s\"}", token);
+    char err[128] = {0};
+    if (!tr_panel_post_local_direct(p->state.host_port, payload, &p->state, err, sizeof(err))) {
+        p->state.token_err = true;
+        tr_panel_show_toast(p, err[0] ? err : TR_MANUAL_TOKEN_REQUIREMENT, 3200);
+        return;
+    }
+    p->state.token_editing = false;
+    p->state.token_err = false;
+    tr_panel_invalidate_refresh(p);
+    tr_panel_update_direct_url_and_qr(&p->state);
+    tr_panel_relayout(p);
+    tr_panel_show_toast(p, "Direct Network token updated", 1800);
+}
+
+static void action_toggle_token_pin(tr_wl_panel_t *p) {
+    if (!p->state.host_running || p->state.host_port == 0) {
+        tr_panel_show_toast(p, "TailRemote host is not running", 2000);
+        return;
+    }
+    bool next = !p->state.direct_token_pinned;
+    const char *payload = next ? "{\"pinned\":true}" : "{\"pinned\":false}";
+    char err[128] = {0};
+    if (!tr_panel_post_local_direct(p->state.host_port, payload, &p->state, err, sizeof(err))) {
+        tr_panel_show_toast(p, err[0] ? err : "Failed to update fixed access token", 2200);
+        return;
+    }
+    tr_panel_invalidate_refresh(p);
+    tr_panel_update_direct_url_and_qr(&p->state);
+    tr_panel_show_toast(p, next ? "Access token fixed" : "Fixed token released", 1800);
+}
+
 static void action_cycle_direct_addr(tr_wl_panel_t *p) {
     if (p->state.direct_addr_count <= 1) return;
     p->state.direct_addr_index = (p->state.direct_addr_index + 1) % p->state.direct_addr_count;
@@ -336,6 +405,10 @@ static void action_cycle_direct_addr(tr_wl_panel_t *p) {
 }
 
 static void action_rotate_direct_token(tr_wl_panel_t *p) {
+    if (p->state.direct_token_pinned) {
+        tr_panel_show_toast(p, "Release the fixed token to generate a new one", 2600);
+        return;
+    }
     if (!p->state.host_running || p->state.host_port == 0) {
         tr_panel_show_toast(p, "TailRemote host is not running", 2000);
         return;
@@ -474,6 +547,11 @@ void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
         p->state.port_err = false;
         p->dirty = true;
     }
+    if (p->state.token_editing && hit.kind != TR_HIT_DIRECT_TOKEN) {
+        p->state.token_editing = false;
+        p->state.token_err = false;
+        p->dirty = true;
+    }
     switch (hit.kind) {
     case TR_HIT_CLOSE_BTN:
         p->running = false;
@@ -504,6 +582,12 @@ void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
         break;
     case TR_HIT_DIRECT_PORT:
         action_start_port_edit(p);
+        break;
+    case TR_HIT_DIRECT_TOKEN:
+        action_start_token_edit(p);
+        break;
+    case TR_HIT_DIRECT_PIN:
+        action_toggle_token_pin(p);
         break;
     case TR_HIT_DIRECT_ADDR:
         action_cycle_direct_addr(p);

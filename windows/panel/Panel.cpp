@@ -46,7 +46,8 @@ std::optional<QrCode> qr;
 
 static std::vector<int> focusOrder() {
     std::vector<int> order{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
-                           TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
+                           TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirTokenPill, DirPinBtn,
+                           DirCopyBtn, DirResetBtn};
     for (int id = FirstPeer; id < int(controls.size()); ++id) order.push_back(id);
     order.insert(order.end(), {FooterVersion, RemoteUnlock, Login});
     return order;
@@ -130,7 +131,8 @@ static LRESULT onCreate(HWND w) {
     DwmExtendFrameIntoClientArea(w, &margins);
     tooltipHwnd = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP,
                                   0, 0, 0, 0, w, nullptr, GetModuleHandleW(nullptr), nullptr);
-    for (int id : {int(RemoteUnlock), int(DirPortPill), int(DirResetBtn), int(FooterVersion), int(kPeerNameTooltipId)}) {
+    for (int id : {int(RemoteUnlock), int(DirPortPill), int(DirTokenPill), int(DirPinBtn), int(DirResetBtn),
+                   int(FooterVersion), int(kPeerNameTooltipId)}) {
         TOOLINFOW tool{sizeof tool};
         tool.uFlags = TTF_SUBCLASS;
         tool.hwnd = w;

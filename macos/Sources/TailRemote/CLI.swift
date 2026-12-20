@@ -17,7 +17,7 @@ enum TailRemoteCLI {
     static func activateExistingIfRunning() {
         let myPID = ProcessInfo.processInfo.processIdentifier
         let existing = NSRunningApplication
-            .runningApplications(withBundleIdentifier: "com.reddawn.tailremote")
+            .runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "com.reddawn.tailremote")
             .contains { $0.processIdentifier != myPID }
         guard existing else { return }
         let status = (try? runOpen(["-a", resolveAppBundleURL().path])) ?? 0
@@ -74,6 +74,9 @@ enum TailRemoteCLI {
           tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener
           tailremote direct off              Disable Direct Network listener
           tailremote direct rotate-token     Generate a new Direct Network access token
+          tailremote direct set-token <CODE> Use your own Direct Network access token (fixes it)
+          tailremote direct pin-token        Keep the current access token across on/off
+          tailremote direct unpin-token      Release the fixed access token
           tailremote wake <peer|mac>         Send Wake-on-LAN packet to an offline peer or MAC
           tailremote --help                  Show this help message
 
@@ -112,7 +115,7 @@ enum TailRemoteCLI {
         if let lastStatus {
             return emitStatus(lastStatus, includePeers: false)
         }
-        return failC("Timed out waiting for TailRemote host on 127.0.0.1:17581.")
+        return failC("Timed out waiting for TailRemote host on " + TSAccess.localAuthority + ".")
     }
 
     @inline(never)
@@ -277,11 +280,13 @@ enum TailRemoteCLI {
     @inline(never)
     private static func runDirect(args: [String]) -> Int32 {
         guard let action = args.first else {
-            return failC("Usage: tailremote direct on [--port N] | off | rotate-token")
+            return failC("Usage: tailremote direct on [--port N] | off | rotate-token | set-token <CODE> | pin-token | unpin-token")
         }
         var setEnabled: Bool?
         var setPort: Int?
         var rotateToken = false
+        var manualToken: String?
+        var pinned: Bool?
         let json: String
         switch action {
         case "on":
@@ -296,8 +301,32 @@ enum TailRemoteCLI {
             setEnabled = false
             json = "{\"enabled\":false}"
         case "rotate-token":
+            guard args.count == 1 else {
+                return failC("Usage: tailremote direct rotate-token")
+            }
             rotateToken = true
             json = "{\"rotateToken\":true}"
+        case "set-token":
+            guard args.count == 2 else {
+                return failC("Usage: tailremote direct set-token <CODE>")
+            }
+            guard let normalized = DirectNetworkConfig.normalizedManualToken(args[1]) else {
+                return fail(DirectNetworkConfig.manualTokenRequirement)
+            }
+            manualToken = normalized
+            json = "{\"token\":\"" + normalized + "\"}"
+        case "pin-token":
+            guard args.count == 1 else {
+                return failC("Usage: tailremote direct pin-token")
+            }
+            pinned = true
+            json = "{\"pinned\":true}"
+        case "unpin-token":
+            guard args.count == 1 else {
+                return failC("Usage: tailremote direct unpin-token")
+            }
+            pinned = false
+            json = "{\"pinned\":false}"
         default:
             return fail("Unknown direct subcommand: " + action)
         }
@@ -313,7 +342,20 @@ enum TailRemoteCLI {
                 }
                 cfg.port = UInt16(port)
             }
-            if rotateToken || (cfg.enabled && cfg.token.isEmpty) {
+            if let manualToken {
+                cfg.token = manualToken
+                cfg.tokenPinned = true
+            }
+            if let pinned {
+                if pinned, cfg.token.isEmpty { cfg.token = DirectNetworkConfig.generateToken() }
+                cfg.tokenPinned = pinned
+            }
+            if rotateToken {
+                guard !cfg.tokenPinned else {
+                    return failC("Access token is fixed. Release it with `tailremote direct unpin-token` before generating a new one.")
+                }
+                cfg.token = DirectNetworkConfig.generateToken()
+            } else if cfg.enabled && cfg.token.isEmpty {
                 cfg.token = DirectNetworkConfig.generateToken()
             }
             do {
@@ -326,7 +368,8 @@ enum TailRemoteCLI {
                 urls.append(DirectNetwork.shareURL(ip: iface.address, port: cfg.port, token: cfg.token))
             }
             let state = cfg.enabled ? "enabled" : "disabled"
-            outKV("Direct:   ", state + " (port " + String(cfg.port) + "; starts on next `tailremote start`)")
+            let tokenNote = cfg.tokenPinned ? " · token fixed" : ""
+            outKV("Direct:   ", state + " (port " + String(cfg.port) + tokenNote + "; starts on next `tailremote start`)")
             if cfg.enabled, !urls.isEmpty { printSectionC("URLs:", urls) }
             return 0
         case .transportError(let message):
@@ -338,7 +381,8 @@ enum TailRemoteCLI {
             let enabled = boolVal(obj, "enabled")
             let port = optInt(obj, "port") ?? Int(DirectNetworkConfig.defaultPort)
             let state = enabled ? "enabled" : "disabled"
-            outKV("Direct:   ", state + " (port " + String(port) + ")")
+            let tokenNote = boolVal(obj, "tokenPinned") ? " · token fixed" : ""
+            outKV("Direct:   ", state + " (port " + String(port) + tokenNote + ")")
             let urls = strsVal(obj, "urls")
             if enabled, !urls.isEmpty { printSectionC("URLs:", urls) }
             return 0
@@ -491,7 +535,8 @@ enum TailRemoteCLI {
         puts(ready ? "Status:   Ready" : "Status:   Action required")
         outKV("URL:      ", url ?? "(unavailable)")
         if directEnabled {
-            printSection("Direct:   enabled (port " + String(directPort) + ")", directURLs)
+            let fixedNote = boolVal(direct, "tokenPinned") ? ", token fixed" : ""
+            printSection("Direct:   enabled (port " + String(directPort) + fixedNote + ")", directURLs)
         } else {
             puts("Direct:   disabled")
         }
@@ -676,7 +721,7 @@ enum TailRemoteCLI {
 
     @inline(never)
     private static func localRequest(method: UnsafePointer<CChar>, path: String, body: Data?, timeout: TimeInterval = 5) -> LocalRequestResult {
-        guard let url = URL(string: "http://127.0.0.1:17581" + path) else { return .transportError("Invalid local API URL.") }
+        guard let url = URL(string: "http://" + TSAccess.localAuthority + path) else { return .transportError("Invalid local API URL.") }
         let methodStr = String(cString: method)
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         req.httpMethod = methodStr
@@ -684,7 +729,7 @@ enum TailRemoteCLI {
             req.setValue(localKey, forHTTPHeaderField: LocalKeyStore.headerName)
         }
         if methodStr != "GET" && methodStr != "HEAD" {
-            req.setValue("http://127.0.0.1:17581", forHTTPHeaderField: "Origin")
+            req.setValue("http://" + TSAccess.localAuthority, forHTTPHeaderField: "Origin")
         }
         if let body {
             req.httpBody = body

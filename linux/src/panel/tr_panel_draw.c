@@ -347,6 +347,28 @@ void tr_panel_draw_icon_refresh(const tr_gfx_t *g, cairo_t *cr,
     g->restore(cr);
 }
 
+void tr_panel_draw_icon_pin(const tr_gfx_t *g, cairo_t *cr,
+                            double cx, double cy, bool filled, tr_rgba_t col) {
+    g->save(cr);
+    tr_panel_set_color(g, cr, col);
+    g->set_line_width(cr, 1.4);
+    g->set_line_cap(cr, TR_CAIRO_LINE_CAP_ROUND);
+    g->set_line_join(cr, TR_CAIRO_LINE_JOIN_ROUND);
+    /* Thumbtack head: 12x4.6 rounded bar, filled when the token is fixed */
+    tr_panel_path_rounded_rect(g, cr, cx - 6.0, cy - 6.2, 12.0, 4.6, 1.6);
+    if (filled) {
+        g->fill(cr);
+        g->set_line_width(cr, 2.4);
+    } else {
+        g->stroke(cr);
+    }
+    /* Stem + needle under the head */
+    g->move_to(cr, cx, cy - 1.6);
+    g->line_to(cr, cx, cy + 6.0);
+    g->stroke(cr);
+    g->restore(cr);
+}
+
 void tr_panel_draw_icon_device(const tr_gfx_t *g, cairo_t *cr,
                                double cx, double cy, bool is_desktop, tr_rgba_t col) {
     g->save(cr);

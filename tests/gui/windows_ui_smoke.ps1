@@ -417,6 +417,8 @@ public sealed class MockHostServer : IDisposable {
     public bool LaunchAtLogin { get; set; }
     public bool DirectEnabled { get; set; }
     public int DirectPort { get; set; }
+    public bool DirectTokenPinned { get; set; }
+    public string DirectToken { get; set; }
     public int RotateCount { get; private set; }
     public int RequestCount { get; private set; }
     public bool Online { get; set; }
@@ -426,7 +428,9 @@ public sealed class MockHostServer : IDisposable {
     public MockHostServer() {
         LaunchAtLogin = false;
         DirectEnabled = false;
-        DirectPort = 7444;
+        DirectPort = 8444;
+        DirectToken = "A3K9M7";
+        DirectTokenPinned = false;
         Online = true;
         FailPeers = false;
         PeerCount = 2;
@@ -507,7 +511,7 @@ public sealed class MockHostServer : IDisposable {
                     RequestCount++;
                     if (method == "GET" && path == "/api/status") {
                         string urlVal = Online ? "https://smoke-pc.example.test:7443" : "";
-                        string tok = "tok" + RotateCount;
+                        string tok = DirectToken;
                         string addrs = "[{\"label\":\"LAN (192.168.1.50)\",\"url\":\"http://192.168.1.50:" + DirectPort +
                             "\",\"shareUrl\":\"http://192.168.1.50:" + DirectPort + "/?token=" + tok + "\"}]";
                         json = "{\"name\":\"Smoke PC\",\"url\":\"" + urlVal + "\",\"networkError\":\"\"," +
@@ -516,6 +520,7 @@ public sealed class MockHostServer : IDisposable {
                             "\"remoteUnlock\":false," +
                             "\"virtualDisplayDriverInstalled\":true," +
                             "\"direct\":{\"enabled\":" + (DirectEnabled ? "true" : "false") + ",\"port\":" + DirectPort +
+                            ",\"token\":\"" + DirectToken + "\",\"tokenPinned\":" + (DirectTokenPinned ? "true" : "false") +
                             ",\"error\":\"\",\"addresses\":" + addrs + "}," +
                             "\"update\":{\"current\":\"1.2.1\",\"state\":\"idle\",\"available\":\"\",\"progress\":0}}";
                     } else if (method == "GET" && path.StartsWith("/api/peers", StringComparison.Ordinal)) {
@@ -551,7 +556,17 @@ public sealed class MockHostServer : IDisposable {
                         } else if (path == "/api/direct") {
                             if (body.Contains("\"enabled\":true")) DirectEnabled = true;
                             else if (body.Contains("\"enabled\":false")) DirectEnabled = false;
-                            if (body.Contains("\"rotateToken\":true")) RotateCount++;
+                            int tIdx = body.IndexOf("\"token\":\"", StringComparison.Ordinal);
+                            if (tIdx >= 0) {
+                                int ts = tIdx + 8;
+                                int te = body.IndexOf('"', ts);
+                                if (te > ts) {
+                                    DirectToken = body.Substring(ts, te - ts);
+                                    DirectTokenPinned = true;
+                                }
+                            }
+                            if (body.Contains("\"pinned\":true")) DirectTokenPinned = true;
+                            else if (body.Contains("\"pinned\":false")) DirectTokenPinned = false;
                             int pIdx = body.IndexOf("\"port\":", StringComparison.Ordinal);
                             if (pIdx >= 0) {
                                 int s = pIdx + 7;
@@ -561,7 +576,19 @@ public sealed class MockHostServer : IDisposable {
                                 if (int.TryParse(body.Substring(s, e - s), out parsed) && parsed >= 1024 && parsed <= 65535)
                                     DirectPort = parsed;
                             }
-                            json = "{}";
+                            if (body.Contains("\"rotateToken\":true")) {
+                                if (DirectTokenPinned) {
+                                    code = 409;
+                                    json = "{\"error\":\"Access token is fixed. Release the fixed token before generating a new one.\"}";
+                                } else {
+                                    RotateCount++;
+                                    DirectToken = "T" + RotateCount + "K9M7";
+                                    json = "{}";
+                                }
+                            } else {
+                                if (DirectEnabled && string.IsNullOrEmpty(DirectToken)) DirectToken = "T" + RotateCount + "K9M7";
+                                json = "{}";
+                            }
                         } else if (path == "/api/update/check") {
                             json = "{\"ok\":true,\"updateAvailable\":false,\"currentVersion\":\"1.2.1\"}";
                         } else if (path == "/api/wake") {
@@ -737,6 +764,40 @@ try {
         return $server.DirectEnabled -and $s.ContainsKey('DirCopyBtn') -and $s.ContainsKey('DirResetBtn') -and $s.ContainsKey('DirPortPill')
     } | Out-Null
 
+    Wait-Until -Label 'Direct token controls ready' -TimeoutMs 4000 -Condition {
+        $s = $uia.Snapshot($hwnd)
+        return $s.ContainsKey('DirTokenPill') -and $s['DirTokenPill'].Enabled -and
+               $s.ContainsKey('DirPinBtn') -and $s['DirPinBtn'].Enabled -and
+               $s.ContainsKey('DirResetBtn') -and $s['DirResetBtn'].Enabled -and
+               (-not $server.DirectTokenPinned)
+    } | Out-Null
+
+    if (-not $uia.Invoke($hwnd, 'DirTokenPill')) { throw "UIA Invoke(DirTokenPill) failed" }
+    $tokenPop = Wait-Until -Label 'Token popover open' -TimeoutMs 2500 -Condition {
+        $p = [WinGuiHarness]::FindWindowForPid($proc.Id, 'TailRemote.PortPopover')
+        if ($p -ne [IntPtr]::Zero -and [WinGuiHarness]::IsWindowVisible($p)) { return $p }
+        return $null
+    }
+    [void][WinGuiHarness]::PingWindow($tokenPop, 2000)
+    [void][WinGuiHarness]::PostMessageW($tokenPop, [WinGuiHarness]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+    Wait-Until -Label 'Token popover close' -TimeoutMs 2500 -Condition {
+        return [WinGuiHarness]::FindWindowForPid($proc.Id, 'TailRemote.PortPopover') -eq [IntPtr]::Zero
+    } | Out-Null
+
+    if (-not $uia.Invoke($hwnd, 'DirPinBtn')) { throw "UIA Invoke(DirPinBtn) failed" }
+    Wait-Until -Label 'Access token fixed' -TimeoutMs 4000 -Condition {
+        $s = $uia.Snapshot($hwnd)
+        return $server.DirectTokenPinned -and $s.ContainsKey('DirPinBtn') -and $s['DirPinBtn'].Enabled -and
+               $s.ContainsKey('DirResetBtn') -and (-not $s['DirResetBtn'].Enabled)
+    } | Out-Null
+
+    if (-not $uia.Invoke($hwnd, 'DirPinBtn')) { throw "UIA Invoke(DirPinBtn) release failed" }
+    Wait-Until -Label 'Access token released' -TimeoutMs 4000 -Condition {
+        $s = $uia.Snapshot($hwnd)
+        return (-not $server.DirectTokenPinned) -and $s.ContainsKey('DirPinBtn') -and $s['DirPinBtn'].Enabled -and
+               $s.ContainsKey('DirResetBtn') -and $s['DirResetBtn'].Enabled
+    } | Out-Null
+
     if (-not $uia.Invoke($hwnd, 'TabTailscale')) { throw "UIA Invoke(TabTailscale) failed" }
     Wait-Until -Label 'Tailscale tab active' -TimeoutMs 4000 -Condition {
         $s = $uia.Snapshot($hwnd)
@@ -869,7 +930,7 @@ try {
     $dpis = @(96, 120, 144, 192)
     $reopenCount = 0
     $seenActions = [System.Collections.Generic.HashSet[int]]::new()
-    $safeClickTargets = @('TabTailscale', 'TabDirect', 'Login', 'DirToggle', 'DirResetBtn')
+    $safeClickTargets = @('TabTailscale', 'TabDirect', 'Login', 'DirToggle', 'DirResetBtn', 'DirTokenPill', 'DirPinBtn')
 
     for ($i = 1; $i -le $FuzzActions; $i++) {
         $proc = $activeSession.Proc
@@ -913,7 +974,10 @@ try {
                 }
             }
             7 {
-                [void]$uia.Invoke($hwnd, 'DirResetBtn')
+                $s = $uia.Snapshot($hwnd)
+                if ($s.ContainsKey('DirResetBtn') -and $s['DirResetBtn'].Enabled) {
+                    [void]$uia.Invoke($hwnd, 'DirResetBtn')
+                }
             }
             8 {
                 $s = $uia.Snapshot($hwnd)

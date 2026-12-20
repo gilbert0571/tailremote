@@ -424,7 +424,29 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                     return replyError(res, "Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", 400);
                 next.port = static_cast<uint16_t>(p);
             }
-            if (body.boolean("rotateToken", false) || (next.enabled && next.token.empty())) {
+            if (auto tokenVal = body["token"]; !tokenVal.isNull()) {
+                auto normalized = tokenVal.isString() ? normalizedManualDirectToken(tokenVal.str())
+                                                     : std::optional<std::string>();
+                if (!normalized.has_value())
+                    return replyError(res, kManualDirectTokenRequirement, 400);
+                next.token = *normalized;
+                // A hand-picked token is only useful if it survives restarts, so setting one pins it.
+                next.tokenPinned = true;
+            }
+            if (auto pinnedVal = body["pinned"]; pinnedVal.isBool()) {
+                if (pinnedVal.boolean() && next.token.empty()) {
+                    std::string tokErr;
+                    next.token = generateDirectToken(&tokErr);
+                    if (next.token.empty()) return replyError(res, tokErr.empty() ? "Failed to generate random token" : tokErr, 500);
+                }
+                next.tokenPinned = pinnedVal.boolean();
+            }
+            if (body.boolean("rotateToken", false)) {
+                if (next.tokenPinned) return replyError(res, kDirectPinnedTokenConflict, 409);
+                std::string tokErr;
+                next.token = generateDirectToken(&tokErr);
+                if (next.token.empty()) return replyError(res, tokErr.empty() ? "Failed to generate random token" : tokErr, 500);
+            } else if (next.enabled && next.token.empty()) {
                 std::string tokErr;
                 next.token = generateDirectToken(&tokErr);
                 if (next.token.empty()) return replyError(res, tokErr.empty() ? "Failed to generate random token" : tokErr, 500);

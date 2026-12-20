@@ -99,7 +99,7 @@ float desiredCardHeight() {
         return (isTailscaleHttpsRequired() || isTailscaleUnexpectedError()) ? 114.0f : 72.0f;
     }
     if (model.directEnabled)
-        return model.directError.empty() ? 182.0f : 224.0f;
+        return model.directError.empty() ? 210.0f : 252.0f;
     return model.directError.empty() ? 72.0f : 114.0f;
 }
 
@@ -241,8 +241,18 @@ void layout() {
     }
     putScrollable(DirAddrCombo, 36, cardTop + 88 + dirErrShift, std::min(220, width - 170), 28);
     putScrollable(NoInterface, 36, cardTop + 92 + dirErrShift, std::min(260, width - 160), 20);
-    putScrollable(DirCopyBtn, 36, cardTop + 127 + dirErrShift, 116, 30);
-    putScrollable(DirResetBtn, 160, cardTop + 127 + dirErrShift, 34, 30);
+    {
+        float scaleF = float(dpi * textScale) / 9600.0f;
+        int pinW = std::clamp(
+            int(std::ceil(measureTextWidth(controls[DirPinBtn].text, fmtSemiBold.Get()) / scaleF)) + 30, 84,
+            std::max(84, width - 240));
+        // The row stops 8dip left of the QR tile, and the pill always keeps a 12dip gap to the pin button.
+        int tokenW = std::max(60, width - 132 - pinW - 12 - 36);
+        putScrollable(DirTokenPill, 36, cardTop + 120 + dirErrShift, tokenW, 26);
+        putScrollable(DirPinBtn, width - 132 - pinW, cardTop + 120 + dirErrShift, pinW, 26);
+    }
+    putScrollable(DirCopyBtn, 36, cardTop + 152 + dirErrShift, 116, 30);
+    putScrollable(DirResetBtn, 160, cardTop + 152 + dirErrShift, 34, 30);
     putScrollable(DirQrBtn, width - 36 - 88, cardTop + 78 + dirErrShift, 88, 88);
 
     layoutDevices();
@@ -264,7 +274,7 @@ void layout() {
     put(RemoteUnlock, unlockX, height - 35, unlockW, 24);
     put(Login, loginX, height - 35, loginW, 24);
 
-    for (int id : {RemoteUnlock, DirPortPill, DirResetBtn, FooterVersion}) {
+    for (int id : {RemoteUnlock, DirPortPill, DirTokenPill, DirPinBtn, DirResetBtn, FooterVersion}) {
         TOOLINFOW tool{sizeof tool};
         tool.hwnd = window;
         tool.uId = id;
@@ -294,6 +304,7 @@ struct RenderCache {
     bool dirActive = false;
     bool directError = false;
     bool directEnabled = false;
+    bool directTokenPinned = false;
     bool errHint = false;
     bool httpsReq = false;
     bool tsUnexpected = false;
@@ -346,7 +357,11 @@ void render(bool forceLayout) {
         set(NoInterface, T(tv::i18n::Key::DirectStatusNoInterface));
         updateTooltipText(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockTooltip));
         updateTooltipText(DirPortPill, T(tv::i18n::Key::DirectPortTooltip));
-        updateTooltipText(DirResetBtn, T(tv::i18n::Key::DirectRotateTooltip));
+        updateTooltipText(DirTokenPill, T(tv::i18n::Key::DirectTokenTooltip));
+        updateTooltipText(DirPinBtn, T(model.directTokenPinned ? tv::i18n::Key::DirectPinTooltipPinned
+                                                               : tv::i18n::Key::DirectPinTooltip));
+        updateTooltipText(DirResetBtn, T(model.directTokenPinned ? tv::i18n::Key::DirectRotateTooltipPinned
+                                                                 : tv::i18n::Key::DirectRotateTooltip));
         needLayout = true;
     }
 
@@ -436,6 +451,18 @@ void render(bool forceLayout) {
         invalidateControl(DirectSubtitle);
         needLayout = true;
     }
+    set(DirTokenPill, model.directToken.empty() ? T(tv::i18n::Key::DirectTokenNone) : model.directToken);
+    set(DirPinBtn, T(model.directTokenPinned ? tv::i18n::Key::DirectPinnedBtn : tv::i18n::Key::DirectPinBtn));
+    if (model.directTokenPinned != c.directTokenPinned) {
+        c.directTokenPinned = model.directTokenPinned;
+        updateTooltipText(DirPinBtn, T(model.directTokenPinned ? tv::i18n::Key::DirectPinTooltipPinned
+                                                               : tv::i18n::Key::DirectPinTooltip));
+        updateTooltipText(DirResetBtn, T(model.directTokenPinned ? tv::i18n::Key::DirectRotateTooltipPinned
+                                                                 : tv::i18n::Key::DirectRotateTooltip));
+        invalidateControl(DirPinBtn);
+        // The pin button label changes with the state, so its measured width changes too.
+        needLayout = true;
+    }
 
     if (!model.directAddresses.empty()) {
         directAddrIndex = std::clamp(directAddrIndex, 0, int(model.directAddresses.size()) - 1);
@@ -461,6 +488,8 @@ void render(bool forceLayout) {
     showIfChanged(DirPortPill, showDirect);
     showIfChanged(DirAddrCombo, showExpanded && !model.directAddresses.empty());
     showIfChanged(NoInterface, showExpanded && model.directAddresses.empty());
+    showIfChanged(DirTokenPill, showExpanded);
+    showIfChanged(DirPinBtn, showExpanded);
     showIfChanged(DirCopyBtn, showExpanded);
     showIfChanged(DirResetBtn, showExpanded);
     showIfChanged(DirQrBtn, showExpanded && directQr.has_value());
@@ -469,7 +498,10 @@ void render(bool forceLayout) {
     enableIfChanged(DirCopyAiBtn, showDirect && hasDirectErr);
     enableIfChanged(DirPortPill, model.reachable);
     enableIfChanged(DirCopyBtn, showExpanded && !share.empty());
-    enableIfChanged(DirResetBtn, showExpanded && model.reachable);
+    enableIfChanged(DirTokenPill, model.reachable);
+    enableIfChanged(DirPinBtn, showExpanded && model.reachable);
+    // A fixed token can only be replaced after it is released again.
+    enableIfChanged(DirResetBtn, showExpanded && model.reachable && !model.directTokenPinned);
     enableIfChanged(DirQrBtn, showExpanded && directQr.has_value());
 
     if (model.directEnabled != c.directEnabled) {

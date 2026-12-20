@@ -139,6 +139,18 @@ constexpr char kEnBlob[] =
     "{n}m ago\0"
     "{n}h ago\0"
     "{n}d ago\0"
+    "Token\0"
+    "none\0"
+    "Click to set your own access token\0"
+    "Access Token\0"
+    "MYROOM24\0"
+    "6-32 letters or digits · a token you set becomes fixed\0"
+    "Use 6-32 letters or digits. A 6-character token cannot contain O, I, or L.\0"
+    "Fix token\0"
+    "Fixed\0"
+    "Keep this access token when Direct Network is turned off and on again\0"
+    "Token fixed · reused when you turn Direct Network back on · click to release\0"
+    "Release the fixed token to generate a new one\0"
     "Enabled, but no active network connection was found.\0"
     "Could not load devices. Press F5 to try again.\0"
     "The clipboard is busy. Please try again.\0"
@@ -239,7 +251,19 @@ constexpr char kZhHansBlob[] =
     "刚刚\0"
     "{n} 分钟前\0"
     "{n} 小时前\0"
-    "{n} 天前\0";
+    "{n} 天前\0"
+    "口令\0"
+    "未设置\0"
+    "点击自定义访问口令\0"
+    "访问口令\0"
+    "MYROOM24\0"
+    "6-32 位字母或数字 · 手动设置口令后会自动固定\0"
+    "请输入 6-32 位字母或数字；6 位口令不能包含 O、I、L。\0"
+    "固定口令\0"
+    "已固定\0"
+    "固定后，关闭再打开直连网络仍使用当前口令\0"
+    "口令已固定，关闭再打开都会沿用 · 点击解除固定\0"
+    "解除固定后才能生成新口令\0";
 
 constexpr char kZhHantBlob[] =
     "TailRemote\0"
@@ -327,7 +351,19 @@ constexpr char kZhHantBlob[] =
     "剛剛\0"
     "{n} 分鐘前\0"
     "{n} 小時前\0"
-    "{n} 天前\0";
+    "{n} 天前\0"
+    "權杖\0"
+    "未設定\0"
+    "點擊自訂存取權杖\0"
+    "存取權杖\0"
+    "MYROOM24\0"
+    "6-32 個字母或數字 · 手動設定權杖後會自動固定\0"
+    "請輸入 6-32 個字母或數字；6 字權杖不可包含 O、I、L。\0"
+    "固定權杖\0"
+    "已固定\0"
+    "固定後，關閉再開啟直連網路仍使用目前權杖\0"
+    "權杖已固定，關閉再開啟都會沿用 · 點擊解除固定\0"
+    "解除固定後才能產生新權杖\0";
 
 constexpr char kJaBlob[] =
     "TailRemote\0"
@@ -415,7 +451,19 @@ constexpr char kJaBlob[] =
     "たった今\0"
     "{n}分前\0"
     "{n}時間前\0"
-    "{n}日前\0";
+    "{n}日前\0"
+    "トークン\0"
+    "未設定\0"
+    "クリックしてアクセストークンを設定\0"
+    "アクセストークン\0"
+    "MYROOM24\0"
+    "6〜32 文字の英数字 · 手動で設定すると固定されます\0"
+    "6〜32 文字の英数字を使ってください。6 文字のトークンに O、I、L は使えません。\0"
+    "トークンを固定\0"
+    "固定済み\0"
+    "固定すると接続を切り替えても同じトークンを使い続けます\0"
+    "トークンは固定中 · 再度オンにしてもそのまま利用できます · クリックで解除\0"
+    "固定を解除すると新しいトークンを作成できます\0";
 
 constexpr char kKoBlob[] =
     "TailRemote\0"
@@ -503,7 +551,19 @@ constexpr char kKoBlob[] =
     "방금 전\0"
     "{n}분 전\0"
     "{n}시간 전\0"
-    "{n}일 전\0";
+    "{n}일 전\0"
+    "토큰\0"
+    "없음\0"
+    "클릭하여 액세스 토큰을 직접 설정\0"
+    "액세스 토큰\0"
+    "MYROOM24\0"
+    "6-32자 영문 대문자와 숫자 · 토큰을 설정하면 고정됩니다\0"
+    "6-32자의 영문 대문자와 숫자를 사용하세요. 6자리 토큰에는 O, I, L을 쓸 수 없습니다.\0"
+    "토큰 고정\0"
+    "고정됨\0"
+    "고정하면 연결을 껐다 켜도 같은 토큰을 사용합니다\0"
+    "토큰 고정 중 · 다시 켜도 그대로 사용됩니다 · 클릭하여 해제\0"
+    "고정을 해제해야 새 토큰을 만들 수 있습니다\0";
 
 constexpr char kDeBlob[] =
     "TailRemote\0"
@@ -591,7 +651,19 @@ constexpr char kDeBlob[] =
     "gerade eben\0"
     "vor {n} Min.\0"
     "vor {n} Std.\0"
-    "vor {n} T.\0";
+    "vor {n} T.\0"
+    "Token\0"
+    "kein\0"
+    "Klicken, um ein eigenes Zugriffstoken festzulegen\0"
+    "Zugriffstoken\0"
+    "MYROOM24\0"
+    "6-32 Buchstaben oder Ziffern · ein gesetztes Token wird fixiert\0"
+    "Verwende 6-32 Buchstaben oder Ziffern. Ein 6-stelliges Token darf kein O, I oder L enthalten.\0"
+    "Token fixieren\0"
+    "Fixiert\0"
+    "Token behalten, wenn das Direktnetzwerk aus- und wieder eingeschaltet wird\0"
+    "Token fixiert · wird nach dem Einschalten weiterverwendet · klicken zum Lösen\0"
+    "Fixierung lösen, um ein neues Token zu erzeugen\0";
 
 constexpr char kFrBlob[] =
     "TailRemote\0"
@@ -679,7 +751,19 @@ constexpr char kFrBlob[] =
     "à l’instant\0"
     "il y a {n} min\0"
     "il y a {n} h\0"
-    "il y a {n} j\0";
+    "il y a {n} j\0"
+    "Jeton\0"
+    "aucun\0"
+    "Cliquer pour définir votre propre jeton\0"
+    "Jeton d'accès\0"
+    "MYROOM24\0"
+    "6 à 32 lettres ou chiffres · un jeton défini est épinglé\0"
+    "Utilisez 6 à 32 lettres ou chiffres. Un jeton de 6 caractères ne peut pas contenir O, I ou L.\0"
+    "Épingler le jeton\0"
+    "Épinglé\0"
+    "Conserver ce jeton quand le réseau direct est éteint puis rallumé\0"
+    "Jeton épinglé · réutilisé quand vous le rallumez · cliquer pour libérer\0"
+    "Libérez le jeton épinglé pour en générer un nouveau\0";
 
 constexpr char kEsBlob[] =
     "TailRemote\0"
@@ -767,7 +851,19 @@ constexpr char kEsBlob[] =
     "ahora mismo\0"
     "hace {n} min\0"
     "hace {n} h\0"
-    "hace {n} d\0";
+    "hace {n} d\0"
+    "Token\0"
+    "sin token\0"
+    "Haz clic para definir tu propio token\0"
+    "Token de acceso\0"
+    "MYROOM24\0"
+    "6-32 letras o dígitos · al definir un token queda fijado\0"
+    "Usa 6-32 letras o dígitos. Un token de 6 caracteres no puede llevar O, I ni L.\0"
+    "Fijar token\0"
+    "Fijado\0"
+    "Mantén este token al apagar y encender la red directa\0"
+    "Token fijado · se reutiliza al volver a activarlo · haz clic para liberarlo\0"
+    "Libera el token fijado para generar uno nuevo\0";
 
 constexpr char kPtBlob[] =
     "TailRemote\0"
@@ -855,7 +951,19 @@ constexpr char kPtBlob[] =
     "agora\0"
     "há {n} min\0"
     "há {n} h\0"
-    "há {n} d\0";
+    "há {n} d\0"
+    "Token\0"
+    "sem token\0"
+    "Clique para definir o seu próprio token\0"
+    "Token de acesso\0"
+    "MYROOM24\0"
+    "6-32 letras ou dígitos · definir um token fixa ele\0"
+    "Use 6-32 letras ou dígitos. Um token de 6 caracteres não pode conter O, I ou L.\0"
+    "Fixar token\0"
+    "Fixado\0"
+    "Manter este token ao desligar e ligar a rede direta\0"
+    "Token fixado · reutilizado ao reativar · clique para liberar\0"
+    "Liberte o token fixado para gerar um novo\0";
 
 struct LocaleBlob {
     const char* data;

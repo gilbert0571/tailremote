@@ -98,7 +98,68 @@ int main() {
     CHECK(resolveDirectHostIP("192.168.1.20:7444", "192.168.1.55", active, linkLocal) == "192.168.1.20");
     CHECK(resolveDirectHostIP("host.local:7444", "192.168.1.55", emptyActive, linkLocal).empty());
 
-    // 4. Per-boot local management key persistence & safe removal
+    // 4. Manual access tokens: normalization, validation, and tolerant matching
+    CHECK(kManualDirectTokenRequirement.find("6-32") != std::string_view::npos);
+    auto typedA = normalizeManualDirectCandidate(" myroom24 ");
+    CHECK(typedA.has_value() && *typedA == "MYROOM24");
+    auto typedB = normalizeManualDirectCandidate("my-room_24");
+    CHECK(typedB.has_value() && *typedB == "MYROOM24");
+    auto typedC = normalizeManualDirectCandidate("my\troom24\r\n");
+    CHECK(typedC.has_value() && *typedC == "MYROOM24");
+    CHECK(!normalizeManualDirectCandidate("ab+cdef").has_value());
+    CHECK(!normalizedManualDirectToken("hall").has_value());                 // too short
+    CHECK(!normalizedManualDirectToken("ABCDE").has_value());                // 5 characters
+    CHECK(!normalizedManualDirectToken(std::string(33, 'A')).has_value());   // too long
+    CHECK(isValidManualDirectToken(std::string(32, 'A')));
+    auto manualA = normalizedManualDirectToken("myroom24");
+    CHECK(manualA.has_value() && *manualA == "MYROOM24");
+    // A 6-character token must survive the short-token alphabet viewers apply.
+    CHECK(!normalizedManualDirectToken("ROOM2O").has_value());
+    CHECK(!isValidManualDirectToken("ABCIOC"));
+    CHECK(isValidManualDirectToken("ABCIOCX"));
+    CHECK(!isValidManualDirectToken("ABC-12"));
+    CHECK(!isValidManualDirectToken("secret123"));
+    CHECK(isValidManualDirectToken("A3K9M7") && isShortDirectToken("A3K9M7"));
+    CHECK(!isShortDirectToken("MYROOM24"));
+
+    // Viewers type manual passcodes the same forgiving way they type generated codes.
+    CHECK(directTokenMatches("myroom24", "MYROOM24"));
+    CHECK(directTokenMatches("MY-ROOM 24", "MYROOM24"));
+    CHECK(!directTokenMatches("MYROOM25", "MYROOM24"));
+    CHECK(!directTokenMatches("MYROOM244", "MYROOM24"));
+    CHECK(!directTokenMatches("MYROOM24!", "MYROOM24"));
+    // Legacy tokens keep their exact-match behaviour.
+    CHECK(directTokenMatches("secret123", "secret123"));
+    CHECK(!directTokenMatches("SECRET123", "secret123"));
+    CHECK(!directTokenMatches("secret 123", "secret123"));
+    // Generated 6-character codes stay tolerant of O/I/L typing.
+    CHECK(directTokenMatches("a3k9m7", "A3K9M7"));
+    CHECK(directTokenMatches("O3K9M7", "03K9M7"));
+
+    // Settings JSON spells the pinned flag exactly like saveDirectConfig()/loadDirectConfig() do.
+    {
+        const std::string pinnedToken = "MYROOM24";
+        auto doc = MutJsonDoc::object();
+        auto sub = doc.root().addObj("directNetwork");
+        sub.set("enabled", true)
+           .set("port", int(DirectConfig::kDefaultPort))
+           .set("token", pinnedToken)
+           .set("tokenPinned", true);
+        auto back = JsonDoc::parse(doc.dump());
+        CHECK(back.isObject());
+        auto saved = back["directNetwork"];
+        CHECK(saved.isObject());
+        CHECK(saved.str("token") == pinnedToken);
+        CHECK(saved.boolean("tokenPinned", false));
+        CHECK(saved.i32("port", 0) == int(DirectConfig::kDefaultPort));
+
+        // Settings written before this feature carry no tokenPinned key, which must load unpinned.
+        auto legacy = JsonDoc::parse(R"({"directNetwork":{"enabled":true,"port":8444,"token":"A3K9M7"}})");
+        CHECK(legacy["directNetwork"].isObject());
+        CHECK(!legacy["directNetwork"].boolean("tokenPinned", false));
+    }
+
+    // 5. Per-boot local management key persistence & safe removal
     {
         wchar_t tempRoot[MAX_PATH]{};
         DWORD n = GetTempPathW(ARRAYSIZE(tempRoot), tempRoot);

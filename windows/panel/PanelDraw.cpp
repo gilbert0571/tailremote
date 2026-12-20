@@ -59,6 +59,25 @@ static void drawControl(int id) {
         COLORREF fill = pressed ? tint : hot ? btnHover : segTrack;
         fillRoundRect(0.0f, pxf(0.5f), pillW, pillH, pillH * 0.5f, fill, line, hot ? 0.9f : 0.0f, 1.0f);
         drawText(text, tf, 0.0f, 0.0f, pillW, float(bh), hot ? ink : muted, DWRITE_TEXT_ALIGNMENT_CENTER);
+    } else if (id == DirTokenPill) {
+        auto text = controls[DirTokenPill].text;
+        auto *tf = fmtMono ? fmtMono.Get() : fmtSmall.Get();
+        float tw = measureTextWidth(text, tf);
+        float pillW = std::min(float(bw), tw + pxf(14.0f));
+        float pillH = float(bh) - pxf(1.0f);
+        COLORREF fill = pressed ? tint : hot ? btnHover : segTrack;
+        fillRoundRect(0.0f, pxf(0.5f), pillW, pillH, pillH * 0.5f, fill, line, hot ? 0.9f : 0.0f, 1.0f);
+        bool hasToken = !model.directToken.empty();
+        COLORREF fg = !enabled ? muted : (hot || hasToken) ? ink : muted;
+        drawText(text, tf, 0.0f, 0.0f, pillW, float(bh), fg, DWRITE_TEXT_ALIGNMENT_CENTER);
+    } else if (id == DirPinBtn) {
+        bool pinned = model.directTokenPinned;
+        COLORREF fill = !enabled ? bg : pinned ? goodPill : pressed ? tint : hot ? btnHover : card;
+        COLORREF edge = !enabled ? line : pinned ? good : (hot ? muted : line);
+        fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(8.0f), fill, edge, 1.0f, 1.0f);
+        COLORREF fg = !enabled ? muted : pinned ? goodText : ink;
+        drawText(controls[DirPinBtn].text, fmtSemiBold.Get(), pxf(8.0f), 0.0f, float(bw) - pxf(16.0f), float(bh), fg,
+                 DWRITE_TEXT_ALIGNMENT_CENTER);
     } else if (id == DirAddrCombo) {
         COLORREF fill = !enabled ? bg : pressed ? tint : hot ? btnHover : (darkMode ? RGB(42, 46, 54) : card);
         COLORREF edge = !enabled ? line : hot ? muted : line;
@@ -558,8 +577,8 @@ void paint() {
         rt->PushAxisAlignedClip(D2D1::RectF(0, float(px(82)-scrollY), float(client.right),
                                             pxf(82 + cardH)-scrollY), D2D1_ANTIALIAS_MODE_ALIASED);
         for (int id : {HostLabel, HintLabel, Copy, QR, TsOpenConsole, TsCopyAiBtn, DirectTitle, DirToggle,
-                       DirectSubtitle, DirCopyAiBtn, DirPortPill, DirAddrCombo, NoInterface, DirCopyBtn, DirResetBtn,
-                       DirQrBtn})
+                       DirectSubtitle, DirCopyAiBtn, DirPortPill, DirAddrCombo, NoInterface, DirTokenPill, DirPinBtn,
+                       DirCopyBtn, DirResetBtn, DirQrBtn})
             drawControl(id);
         rt->PopAxisAlignedClip();
         drawControl(PeersTitle);

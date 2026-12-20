@@ -319,8 +319,10 @@ static void test_cidr_and_relay_and_cache(void) {
     CHECK(res.ok && res.http_status == 200 && ctx.local_calls == 1 && ctx.relay_calls == 1);
 
     /* Persistent WoL cache + query resolution + 0600 permissions */
-    char cache_tmp[128];
-    snprintf(cache_tmp, sizeof(cache_tmp), "/tmp/tr_test_wol_cache_%ld.json", (long)getpid());
+    char cache_dir[128];
+    snprintf(cache_dir, sizeof(cache_dir), "/tmp/tr_test_wol_cache_%ld", (long)getpid());
+    char cache_tmp[160];
+    snprintf(cache_tmp, sizeof(cache_tmp), "%s/cache.json", cache_dir);
     setenv("TAILREMOTE_WOL_CACHE_PATH", cache_tmp, 1);
 
     tr_wol_cached_peer_t item;
@@ -369,10 +371,88 @@ static void test_cidr_and_relay_and_cache(void) {
     CHECK(tr_wol_cache_find_query(loaded, 2, "office-box", &found));
 
     unlink(cache_tmp);
-    char cache_lock[160];
+    char cache_lock[192];
     snprintf(cache_lock, sizeof(cache_lock), "%s.lock", cache_tmp);
     unlink(cache_lock);
+    rmdir(cache_dir);
     unsetenv("TAILREMOTE_WOL_CACHE_PATH");
+}
+
+static void check_manual_normalized(const char *input, const char *expect) {
+    char out[64];
+    out[0] = '\0';
+    CHECK(tr_settings_normalized_manual_token(input, out, sizeof(out)));
+    CHECK(strcmp(out, expect) == 0);
+    CHECK(tr_settings_is_valid_manual_token(out));
+}
+
+static void check_manual_rejected(const char *input) {
+    char out[64];
+    out[0] = '\0';
+    CHECK(!tr_settings_normalized_manual_token(input, out, sizeof(out)));
+    CHECK(out[0] == '\0');
+    char norm[64];
+    if (tr_settings_normalize_manual_token(input, norm, sizeof(norm))) {
+        CHECK(!tr_settings_is_valid_manual_token(norm));
+    }
+}
+
+static void test_manual_tokens(void) {
+    char out[64];
+
+    /* Separators are dropped, letters uppercased */
+    CHECK(tr_settings_normalize_manual_token("my room-24", out, sizeof(out)));
+    CHECK(strcmp(out, "MYROOM24") == 0);
+    CHECK(tr_settings_is_valid_manual_token(out));
+
+    CHECK(tr_settings_normalize_manual_token("  MY_ROOM\t24\r\n", out, sizeof(out)));
+    CHECK(strcmp(out, "MYROOM24") == 0);
+    CHECK(tr_settings_normalize_manual_token("my_room_24-", out, sizeof(out)));
+    CHECK(strcmp(out, "MYROOM24") == 0);
+    CHECK(tr_settings_normalize_manual_token("0123456789", out, sizeof(out)));
+    CHECK(strcmp(out, "0123456789") == 0);
+    CHECK(tr_settings_normalize_manual_token("", out, sizeof(out)));
+    CHECK(out[0] == '\0');
+    CHECK(!tr_settings_normalize_manual_token(NULL, out, sizeof(out)));
+
+    /* Unsupported characters are never rewritten */
+    CHECK(!tr_settings_normalize_manual_token("AB-CD!EF", out, sizeof(out)));
+    CHECK(!tr_settings_normalize_manual_token("AB.CDEF", out, sizeof(out)));
+    CHECK(!tr_settings_normalize_manual_token("ab/cdef", out, sizeof(out)));
+    CHECK(!tr_settings_normalize_manual_token("room:24", out, sizeof(out)));
+    CHECK(!tr_settings_normalize_manual_token("M\xc3\x9cROOM", out, sizeof(out)));
+    CHECK(!tr_settings_normalize_manual_token("ROOM\t24;", out, sizeof(out)));
+
+    /* 6..32 letters or digits; a 6-character token stays in the short-token alphabet */
+    check_manual_normalized("abcdef", "ABCDEF");
+    check_manual_normalized("012345", "012345");
+    check_manual_normalized("J K M N P Q", "JKMNPQ");
+    check_manual_normalized("AbCdEfGhIjKlMnOpQrStUvWxYz1234", "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234");
+    check_manual_normalized("0123456789012345678901234567890", "0123456789012345678901234567890");
+    check_manual_rejected("ABCDE");
+    check_manual_rejected("abcde");
+    check_manual_rejected("01234");
+    check_manual_rejected("ABCDOF"); /* 6-char token with O */
+    check_manual_rejected("ABClOF"); /* 6-char token with lowercase L and O */
+    check_manual_rejected("ABCIOF"); /* 6-char token with I */
+    check_manual_rejected("ABLDEF"); /* 6-char token with L */
+    check_manual_rejected("ABCUEF"); /* 6-char token with U */
+    check_manual_rejected("ABCD OF"); /* 5 visible characters */
+    check_manual_rejected("ROOM24!");
+    check_manual_rejected("   ");
+    check_manual_rejected("");
+    /* Only 6-character tokens are held to the generated short-token alphabet */
+    CHECK(tr_settings_is_valid_manual_token("ABCDEFG"));  /* 7 chars may contain O, I, L, U */
+    CHECK(tr_settings_is_valid_manual_token("ABCIOFG"));
+    CHECK(!tr_settings_is_valid_manual_token("012345678901234567890123456789012")); /* 33 chars */
+    CHECK(tr_settings_is_valid_manual_token("01234567890123456789012345678901"));  /* 32 chars */
+    CHECK(!tr_settings_is_valid_manual_token("MY ROOM24")); /* normalization is required first */
+    CHECK(!tr_settings_is_valid_manual_token(""));
+    CHECK(!tr_settings_is_valid_manual_token(NULL));
+
+    /* Requirement text used verbatim by the HTTP 400 response and the panel toast */
+    CHECK(strcmp(TR_MANUAL_TOKEN_REQUIREMENT,
+                 "Access token must be 6-32 letters or digits (a 6-character token cannot contain O, I, or L).") == 0);
 }
 
 static void check_port_json(const char *json_num, uint16_t host_port, bool expect_ok, uint16_t expect_port) {
@@ -449,17 +529,68 @@ static void test_settings_persistence(void) {
     CHECK(loaded.enabled == true);
     CHECK(loaded.port == 8444);
     CHECK(strcmp(loaded.token, "0123456789abcdef0123456789abcdef") == 0);
+    CHECK(loaded.token_pinned == false);
+
+    /* Fixed (pinned) token round-trips through save/load and survives restarts */
+    tr_direct_settings_t pinned;
+    memset(&pinned, 0, sizeof(pinned));
+    pinned.enabled = true;
+    pinned.port = 8444;
+    pinned.token_pinned = true;
+    snprintf(pinned.token, sizeof(pinned.token), "MYROOM24");
+    CHECK(tr_settings_save_direct(&pinned));
+    tr_settings_load_direct(&loaded);
+    CHECK(loaded.token_pinned == true);
+    CHECK(strcmp(loaded.token, "MYROOM24") == 0);
+    CHECK(loaded.enabled == true && loaded.port == 8444);
+
+    /* Turning Direct Network off keeps a pinned token in settings (off -> on reuse) */
+    pinned.enabled = false;
+    CHECK(tr_settings_save_direct(&pinned));
+    tr_settings_load_direct(&loaded);
+    CHECK(loaded.enabled == false);
+    CHECK(loaded.token_pinned == true);
+    CHECK(strcmp(loaded.token, "MYROOM24") == 0);
+
+    /* Unpinning clears the flag but keeps the current token */
+    pinned.token_pinned = false;
+    CHECK(tr_settings_save_direct(&pinned));
+    tr_settings_load_direct(&loaded);
+    CHECK(loaded.token_pinned == false);
+    CHECK(strcmp(loaded.token, "MYROOM24") == 0);
+
+    /* shareTab rewrite must not drop the pinned flag */
+    pinned.token_pinned = true;
+    CHECK(tr_settings_save_direct(&pinned));
+    CHECK(tr_settings_save_share_tab_is_direct(true));
+    tr_settings_load_direct(&loaded);
+    CHECK(loaded.token_pinned == true);
+    CHECK(strcmp(loaded.token, "MYROOM24") == 0);
+    CHECK(tr_settings_save_share_tab_is_direct(false));
+
+    /* tokenPinned defaults to false when the key is absent from settings.json */
+    const char *legacy_json = "{\"directNetwork\":{\"enabled\":true,\"port\":8444,\"token\":\"OLDTOKEN\"}}";
+    CHECK(tr_settings_write_atomic_0600(settings_tmp, legacy_json, strlen(legacy_json)));
+    tr_settings_load_direct(&loaded);
+    CHECK(loaded.token_pinned == false);
+    CHECK(strcmp(loaded.token, "OLDTOKEN") == 0);
+
+    /* Malformed tokenPinned values fall back to false */
+    const char *bad_pin_json = "{\"directNetwork\":{\"enabled\":true,\"port\":8444,\"token\":\"OLDTOKEN\",\"tokenPinned\":\"yes\"}}";
+    CHECK(tr_settings_write_atomic_0600(settings_tmp, bad_pin_json, strlen(bad_pin_json)));
+    tr_settings_load_direct(&loaded);
+    CHECK(loaded.token_pinned == false);
 
     CHECK(tr_settings_save_share_tab_is_direct(false));
     CHECK(!tr_settings_load_share_tab_is_direct());
     tr_settings_load_direct(&loaded);
     CHECK(loaded.enabled == true && loaded.port == 8444);
 
-    /* Corrupted fractional/overflow port in settings.json falls back to default 7444 */
+    /* Corrupted fractional/overflow port in settings.json falls back to default 8444 */
     const char *bad_port_json = "{\"directNetwork\":{\"enabled\":true,\"port\":4294974740,\"token\":\"abc\"}}";
     CHECK(tr_settings_write_atomic_0600(settings_tmp, bad_port_json, strlen(bad_port_json)));
     tr_settings_load_direct(&loaded);
-    CHECK(loaded.enabled == true && loaded.port == 7444);
+    CHECK(loaded.enabled == true && loaded.port == TR_DIRECT_DEFAULT_PORT);
 
     unlink(settings_tmp);
     unlink(settings_lock);
@@ -473,6 +604,7 @@ int main(void) {
     test_subnet_and_broadcast();
     test_request_validation();
     test_cidr_and_relay_and_cache();
+    test_manual_tokens();
     test_settings_persistence();
     printf("test_wol: all assertions passed\n");
     return 0;

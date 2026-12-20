@@ -242,7 +242,7 @@ final class PortEditorViewController: NSViewController {
         textField.translatesAutoresizingMaskIntoConstraints = false
         textField.bezelStyle = .roundedBezel
         textField.font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
-        textField.placeholderString = "7444"
+        textField.placeholderString = String(DirectNetworkConfig.defaultPort)
         textField.stringValue = String(initialPort)
         textField.target = self
         textField.action = #selector(submitDraftAction(_:))
@@ -297,6 +297,111 @@ final class PortEditorViewController: NSViewController {
         applyGen &+= 1
         let gen = applyGen
         onApplyPort(UInt16(num)) { [weak self] err in
+            guard let self else { return }
+            self.isApplying = false
+            self.applyButton.isEnabled = true
+            guard self.applyGen == gen, self.isViewLoaded, self.view.window != nil else { return }
+            if let err {
+                self.setError(err)
+            } else {
+                self.setError(nil)
+                self.onDismiss()
+            }
+        }
+    }
+}
+
+// MARK: - Token Editor Popover
+
+final class TokenEditorViewController: NSViewController {
+    private let initialToken: String
+    private let onApplyToken: (String, @escaping @MainActor (String?) -> Void) -> Void
+    private let onDismiss: () -> Void
+
+    private let titleLabel = HubTheme.makeLabel("", size: 12.5, weight: .semibold)
+    private let textField = NSTextField()
+    private let applyButton = ModernButton(variant: .primary, compact: true)
+    private let footnoteLabel = HubTheme.makeLabel("", size: 11, color: .secondaryLabelColor, singleLine: false)
+    private var isApplying = false
+    private var applyGen: UInt64 = 0
+
+    init(
+        initialToken: String,
+        onApplyToken: @escaping (String, @escaping @MainActor (String?) -> Void) -> Void,
+        onDismiss: @escaping () -> Void
+    ) {
+        self.initialToken = initialToken
+        self.onApplyToken = onApplyToken
+        self.onDismiss = onDismiss
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required convenience init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() {
+        let lang = AppLanguage.shared
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        titleLabel.stringValue = lang.t("direct.tokenSetTitle")
+
+        textField.translatesAutoresizingMaskIntoConstraints = false
+        textField.bezelStyle = .roundedBezel
+        textField.font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
+        textField.placeholderString = lang.t("direct.tokenPlaceholder")
+        textField.stringValue = initialToken
+        textField.target = self
+        textField.action = #selector(submitDraftAction(_:))
+        (textField.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = false
+        textField.pinSize(width: 148)
+        textField.setAccessibilityLabel(lang.t("direct.tokenSetTitle"))
+
+        applyButton.configure(title: lang.t("direct.portApply"))
+        applyButton.onClick = { [weak self] in self?.submitDraft() }
+
+        let inputRow = HubTheme.makeStack([textField, applyButton], orientation: .horizontal, alignment: .centerY, spacing: 8)
+        footnoteLabel.stringValue = lang.t("direct.tokenHint")
+        footnoteLabel.preferredMaxLayoutWidth = 240
+
+        let stack = HubTheme.makeStack([titleLabel, inputRow, footnoteLabel], orientation: .vertical, alignment: .leading, spacing: 10)
+        container.addSubview(stack)
+        container.pinSize(width: 268)
+        stack.pinEdges(to: container, inset: 14)
+
+        self.view = container
+    }
+
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        applyGen &+= 1
+    }
+
+    func setError(_ message: String?) {
+        if let message {
+            footnoteLabel.stringValue = message
+            footnoteLabel.textColor = .systemOrange
+        } else {
+            footnoteLabel.stringValue = AppLanguage.shared.t("direct.tokenHint")
+            footnoteLabel.textColor = .secondaryLabelColor
+        }
+    }
+
+    @objc private func submitDraftAction(_ sender: Any?) {
+        submitDraft()
+    }
+
+    private func submitDraft() {
+        guard !isApplying else { return }
+        let lang = AppLanguage.shared
+        guard let token = DirectNetworkConfig.normalizedManualToken(textField.stringValue) else {
+            setError(lang.t("direct.tokenInvalid"))
+            return
+        }
+        isApplying = true
+        applyButton.isEnabled = false
+        applyGen &+= 1
+        let gen = applyGen
+        onApplyToken(token) { [weak self] err in
             guard let self else { return }
             self.isApplying = false
             self.applyButton.isEnabled = true
@@ -409,6 +514,8 @@ final class DirectShareCard: NSObject {
     var onSelectAddress: ((String) -> Void)?
     var onCopyLink: (() -> Void)?
     var onRotateToken: (() -> Void)?
+    var onSetTokenPinned: ((Bool) -> Void)?
+    var onSetToken: ((String, @escaping @MainActor (String?) -> Void) -> Void)?
     var onSetPort: ((UInt16, @escaping @MainActor (String?) -> Void) -> Void)?
     var onCopyErrorForAI: (() -> Void)? {
         get { aiCopyButton.onClick }
@@ -434,7 +541,11 @@ final class DirectShareCard: NSObject {
     private let interfacePicker = HubActionControl()
     private let interfaceLabel = HubTheme.makeLabel("", size: 12.5, weight: .medium, monospaced: true)
     private let interfaceChevron = HubTheme.makeSymbolView("chevron.up.down", size: 10, weight: .semibold, tint: .secondaryLabelColor)
+    let tokenPill = HubActionControl()
+    private let tokenCaptionLabel = HubTheme.makeLabel("", size: 11, weight: .medium, color: .secondaryLabelColor)
+    private let tokenValueLabel = HubTheme.makeLabel("", size: 11, weight: .medium, monospaced: true, color: .secondaryLabelColor)
     private let copyButton = ModernButton(variant: .primary, compact: false)
+    private let pinButton = ModernButton(variant: .secondary, compact: false, leadingSymbol: "pin")
     private let rotateButton = ModernButton(variant: .icon, compact: false, leadingSymbol: "arrow.clockwise")
     private let aiCopyButton = ModernButton(variant: .secondary, compact: true, title: AppLanguage.shared.t("ai.copy"))
     private let aiRow = HubTheme.makeStack(orientation: .horizontal, alignment: .centerY, spacing: 8)
@@ -443,7 +554,10 @@ final class DirectShareCard: NSObject {
     private var currentInterfaces: [DirectNetworkInterface] = []
     private var selectedInterfaceAddress: String?
     private var currentPort: UInt16 = DirectNetworkConfig.defaultPort
+    private var currentToken: String = ""
+    private var currentTokenPinned = false
     private var portPopover: NSPopover?
+    private var tokenPopover: NSPopover?
 
     override init() {
         super.init()
@@ -512,14 +626,42 @@ final class DirectShareCard: NSObject {
         }
         interfacePicker.onClick = { [weak self] in self?.showInterfaceMenu() }
 
+        tokenPill.wantsLayer = true
+        tokenPill.translatesAutoresizingMaskIntoConstraints = false
+        tokenPill.isPill = true
+        tokenPill.tracksHover = true
+        tokenPill.customAccessibilityLabel = AppLanguage.shared.t("direct.tokenTitle")
+        tokenCaptionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        tokenValueLabel.lineBreakMode = .byTruncatingMiddle
+        tokenValueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let tokenStack = HubTheme.makeStack([tokenCaptionLabel, tokenValueLabel], orientation: .horizontal, alignment: .centerY, spacing: 6)
+        tokenPill.addSubview(tokenStack)
+        tokenStack.pinEdges(to: tokenPill, horizontal: 7, vertical: 2)
+        tokenPill.hoverLabel = tokenValueLabel
+        tokenPill.hoverFill = (.labelColor, 0.06, 0.11)
+        tokenPill.widthAnchor.constraint(lessThanOrEqualToConstant: 232).isActive = true
+        tokenPill.onClick = { [weak self] in self?.toggleTokenPopover() }
+
         copyButton.onClick = { [weak self] in self?.onCopyLink?() }
         copyButton.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        pinButton.onClick = { [weak self] in self?.onSetTokenPinned?(!(self?.currentTokenPinned ?? false)) }
         rotateButton.customAccessibilityLabel = AppLanguage.shared.t("direct.rotateHelp")
         rotateButton.setContentHuggingPriority(.required, for: .horizontal)
         rotateButton.onClick = { [weak self] in self?.onRotateToken?() }
 
-        let buttonRow = HubTheme.makeStack([copyButton, rotateButton], orientation: .horizontal, alignment: .centerY, spacing: 8)
-        let leftControls = HubTheme.makeStack([noInterfaceLabel, interfacePicker, buttonRow], orientation: .vertical, alignment: .width, spacing: 12)
+        let tokenRow = HubTheme.makeStack(
+            [tokenPill, rotateButton, HubTheme.makeSpacer(minWidth: 8, priority: .init(1))],
+            orientation: .horizontal,
+            alignment: .centerY,
+            spacing: 8
+        )
+        let buttonRow = HubTheme.makeStack([copyButton, pinButton], orientation: .horizontal, alignment: .centerY, spacing: 8)
+        let leftControls = HubTheme.makeStack(
+            [noInterfaceLabel, interfacePicker, tokenRow, buttonRow],
+            orientation: .vertical,
+            alignment: .width,
+            spacing: 12
+        )
         leftControls.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         let bodyRow = HubTheme.makeStack([leftControls, HubTheme.makeSpacer(minWidth: 8, priority: .init(1)), qrBadge.view], orientation: .horizontal, alignment: .centerY, spacing: 14)
 
@@ -538,6 +680,8 @@ final class DirectShareCard: NSObject {
     func update(state: HubState, lang: AppLanguage) {
         titleLabel.stringValue = lang.t("direct.title")
         currentPort = state.directPort
+        currentToken = state.directToken
+        currentTokenPinned = state.directTokenPinned
         portLabel.stringValue = ":\(state.directPort)"
         portPill.customAccessibilityLabel = "\(lang.t("direct.portTitle")) :\(state.directPort)"
         portPill.toolTip = lang.t("direct.portTooltip")
@@ -586,9 +730,30 @@ final class DirectShareCard: NSObject {
         let shareURL = state.directShareURL
         configureShareCopyButton(copyButton, copied: state.directCopied, lang: lang)
         copyButton.isEnabled = (shareURL != nil)
-        let rotateHelp = lang.t("direct.rotateHelp")
+
+        let tokenText = state.directToken.isEmpty ? lang.t("direct.tokenNone") : state.directToken
+        tokenCaptionLabel.stringValue = lang.t("direct.tokenTitle")
+        tokenValueLabel.stringValue = tokenText
+        tokenValueLabel.textColor = state.directToken.isEmpty ? .tertiaryLabelColor : .secondaryLabelColor
+        let tokenHelp = lang.t("direct.tokenTooltip")
+        tokenPill.toolTip = tokenHelp
+        tokenPill.customAccessibilityLabel = "\(lang.t("direct.tokenTitle")) \(tokenText)"
+        tokenPill.customAccessibilityValue = tokenText
+
+        pinButton.variant = state.directTokenPinned ? .success : .secondary
+        pinButton.configure(
+            title: lang.t(state.directTokenPinned ? "direct.pinned" : "direct.pin"),
+            leadingSymbol: state.directTokenPinned ? "pin.fill" : "pin"
+        )
+        let pinHelp = lang.t(state.directTokenPinned ? "direct.pinHelpOn" : "direct.pinHelpOff")
+        pinButton.toolTip = pinHelp
+        pinButton.customAccessibilityLabel = pinHelp
+        pinButton.customAccessibilityValue = state.directTokenPinned
+
+        let rotateHelp = lang.t(state.directTokenPinned ? "direct.rotateHelpPinned" : "direct.rotateHelp")
         rotateButton.toolTip = rotateHelp
         rotateButton.customAccessibilityLabel = rotateHelp
+        rotateButton.isEnabled = !state.directTokenPinned
         qrBadge.update(url: state.directQRURL)
     }
 
@@ -635,5 +800,28 @@ final class DirectShareCard: NSObject {
 
     func closePortPopover() {
         portPopover?.close()
+    }
+
+    func toggleTokenPopover() {
+        if let popover = tokenPopover, popover.isShown {
+            popover.close()
+            return
+        }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = TokenEditorViewController(
+            initialToken: currentToken,
+            onApplyToken: { [weak self] token, done in
+                guard let self, let handler = self.onSetToken else { done(nil); return }
+                handler(token, done)
+            },
+            onDismiss: { [weak popover] in popover?.close() }
+        )
+        popover.show(relativeTo: tokenPill.bounds, of: tokenPill, preferredEdge: .maxY)
+        tokenPopover = popover
+    }
+
+    func closeTokenPopover() {
+        tokenPopover?.close()
     }
 }

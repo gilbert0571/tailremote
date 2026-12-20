@@ -9,6 +9,7 @@
 #include "util/tr_hypr.h"
 
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <limits.h>
@@ -67,6 +68,17 @@ static void print_help(void) {
         "  tailremote panel [options]  Open the native Wayland / Omarchy Hub UI\n"
         "  tailremote up [options]     Start the TailRemote host server\n"
         "  tailremote status           Show Tailscale, display, encoder, and Omarchy status\n"
+        "  tailremote direct on [--port N]\n"
+        "                            Enable the Direct Network (LAN / VPN) listener\n"
+        "  tailremote direct off     Disable the Direct Network listener\n"
+        "  tailremote direct rotate-token\n"
+        "                            Generate a new Direct Network access token\n"
+        "  tailremote direct set-token <CODE>\n"
+        "                            Use your own access token (fixes it)\n"
+        "  tailremote direct pin-token\n"
+        "                            Keep the current access token across on/off\n"
+        "  tailremote direct unpin-token\n"
+        "                            Release the fixed access token\n"
         "  tailremote --version, -v    Print version\n"
         "  tailremote --help, -h       Show this help\n\n"
         "Options for 'panel':\n"
@@ -74,6 +86,8 @@ static void print_help(void) {
         "  --theme <colors.toml>       Override Omarchy theme palette file\n"
         "  --render-preview <out.png>  Render headless 2x HiDPI PNG screenshot and exit\n"
         "  --scale <1..4>              Scale factor for --render-preview (default: 2)\n\n"
+        "Options for 'direct':\n"
+        "  --port <N>                  Direct Network listen port (default: 8444)\n\n"
         "Options for 'up':\n"
         "  --port <N>                  Local HTTP listen port (default: 7442)\n"
         "  --https-port <N>            Tailscale Serve HTTPS port (default: 7443)\n"
@@ -193,6 +207,292 @@ static tr_jv_t *query_local_status(uint16_t port, status_query_err_t *err_out) {
     }
     tr_json_free(root);
     return NULL;
+}
+
+typedef enum {
+    DIRECT_POST_OK = 0,
+    DIRECT_POST_NOT_RUNNING = 1,
+    DIRECT_POST_TRANSPORT_ERROR = 2,
+    DIRECT_POST_BAD_RESPONSE = 3,
+} direct_post_err_t;
+
+/* POSTs a JSON body to the local host's /api/direct control endpoint.
+ * Returns the parsed JSON object of a 200 response, otherwise NULL with *err_out set. */
+static tr_jv_t *post_local_direct(uint16_t port, const char *json_body,
+                                  direct_post_err_t *err_out, char *err_msg, size_t err_cap) {
+    if (err_out) *err_out = DIRECT_POST_BAD_RESPONSE;
+    if (err_msg && err_cap > 0) err_msg[0] = '\0';
+    if (!json_body) return NULL;
+
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return NULL;
+
+    struct timeval tv_conn = { .tv_sec = 0, .tv_usec = 500000 };
+    struct timeval tv_recv = { .tv_sec = 3, .tv_usec = 0 };
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv_conn, sizeof(tv_conn));
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv_recv, sizeof(tv_recv));
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        int e = errno;
+        close(fd);
+        if (err_out) {
+            *err_out = (e == ECONNREFUSED || e == ENOENT) ? DIRECT_POST_NOT_RUNNING
+                                                          : DIRECT_POST_TRANSPORT_ERROR;
+        }
+        return NULL;
+    }
+
+    char local_key[TR_LOCAL_KEY_HEX_LEN + 1] = {0};
+    bool has_key = tr_settings_read_local_key(local_key, sizeof(local_key));
+    char req[512];
+    int rlen = 0;
+    if (has_key) {
+        rlen = snprintf(req, sizeof(req),
+                        "POST /api/direct HTTP/1.0\r\nHost: 127.0.0.1:%u\r\n"
+                        "Content-Type: application/json\r\nContent-Length: %zu\r\n"
+                        "%s: %s\r\nConnection: close\r\n\r\n%s",
+                        (unsigned)port, strlen(json_body), TR_LOCAL_KEY_HEADER, local_key, json_body);
+    } else {
+        rlen = snprintf(req, sizeof(req),
+                        "POST /api/direct HTTP/1.0\r\nHost: 127.0.0.1:%u\r\n"
+                        "Content-Type: application/json\r\nContent-Length: %zu\r\n"
+                        "Connection: close\r\n\r\n%s",
+                        (unsigned)port, strlen(json_body), json_body);
+    }
+    if (rlen <= 0 || (size_t)rlen >= sizeof(req) || send(fd, req, (size_t)rlen, 0) != rlen) {
+        int e = errno;
+        close(fd);
+        if (err_out) {
+            *err_out = (e == EAGAIN || e == EWOULDBLOCK || e == ETIMEDOUT) ? DIRECT_POST_TRANSPORT_ERROR
+                                                                          : DIRECT_POST_BAD_RESPONSE;
+        }
+        return NULL;
+    }
+
+    const size_t cap = 32768;
+    char *buf = (char *)malloc(cap);
+    if (!buf) {
+        close(fd);
+        if (err_out) *err_out = DIRECT_POST_TRANSPORT_ERROR;
+        return NULL;
+    }
+
+    size_t total = 0;
+    while (total + 1 < cap) {
+        ssize_t n = recv(fd, buf + total, cap - 1 - total, 0);
+        if (n <= 0) break;
+        total += (size_t)n;
+    }
+    close(fd);
+    buf[total] = '\0';
+
+    if (strncmp(buf, "HTTP/1.", 7) != 0) {
+        free(buf);
+        if (err_out) *err_out = DIRECT_POST_BAD_RESPONSE;
+        return NULL;
+    }
+    const char *sp = strchr(buf, ' ');
+    int status = (sp && isdigit((unsigned char)sp[1])) ? atoi(sp + 1) : 0;
+
+    const char *body = strstr(buf, "\r\n\r\n");
+    if (!body) {
+        free(buf);
+        if (err_out) *err_out = DIRECT_POST_BAD_RESPONSE;
+        return NULL;
+    }
+    body += 4;
+
+    tr_jv_t *root = tr_json_parse(body, strlen(body));
+    if (status == 200 && root && tr_jv_is_obj(root)) {
+        free(buf);
+        if (err_out) *err_out = DIRECT_POST_OK;
+        return root;
+    }
+    if (root && tr_jv_is_obj(root)) {
+        const char *e = tr_jv_str(tr_jv_get(root, "error"), NULL);
+        if (e && e[0] && err_msg && err_cap > 0) snprintf(err_msg, err_cap, "%s", e);
+    }
+    tr_json_free(root);
+    free(buf);
+    if (err_out) *err_out = DIRECT_POST_BAD_RESPONSE;
+    return NULL;
+}
+
+static void print_direct_urls(const tr_direct_settings_t *cfg) {
+    if (!cfg->enabled || !cfg->token[0]) return;
+    char ips[8][64];
+    size_t n = tr_tailscale_local_ipv4s(ips, 8);
+    if (n == 0) return;
+    printf("URLs:\n");
+    for (size_t i = 0; i < n; ++i) {
+        char url[320];
+        tr_host_format_direct_share_url(ips[i], cfg->port, cfg->token, url, sizeof(url));
+        if (url[0]) printf("  %s\n", url);
+    }
+}
+
+static int cmd_direct(int argc, char **argv) {
+    static const char *usage =
+        "Usage: tailremote direct on [--port N] | off | rotate-token | set-token <CODE> | pin-token | unpin-token";
+    if (argc < 1) {
+        fprintf(stderr, "%s\n", usage);
+        return 2;
+    }
+
+    const char *action = argv[0];
+    bool has_enabled = false;
+    bool want_enabled = false;
+    bool has_port = false;
+    long direct_port = 0;
+    bool want_rotate = false;
+    bool has_pinned = false;
+    bool want_pinned = false;
+    char manual_token[TR_MANUAL_TOKEN_MAX_LEN + 1] = {0};
+    char json[160] = {0};
+
+    if (strcmp(action, "on") == 0) {
+        has_enabled = true;
+        want_enabled = true;
+        for (int i = 1; i < argc; ++i) {
+            if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
+                direct_port = strtol(argv[++i], NULL, 10);
+                has_port = true;
+            } else {
+                fprintf(stderr, "Unknown option for 'direct on': %s\n", argv[i]);
+                return 2;
+            }
+        }
+        if (has_port) snprintf(json, sizeof(json), "{\"enabled\":true,\"port\":%ld}", direct_port);
+        else snprintf(json, sizeof(json), "{\"enabled\":true}");
+    } else if (strcmp(action, "off") == 0) {
+        has_enabled = true;
+        want_enabled = false;
+        snprintf(json, sizeof(json), "{\"enabled\":false}");
+    } else if (strcmp(action, "rotate-token") == 0) {
+        if (argc != 1) {
+            fprintf(stderr, "Usage: tailremote direct rotate-token\n");
+            return 2;
+        }
+        want_rotate = true;
+        snprintf(json, sizeof(json), "{\"rotateToken\":true}");
+    } else if (strcmp(action, "set-token") == 0) {
+        if (argc != 2) {
+            fprintf(stderr, "Usage: tailremote direct set-token <CODE>\n");
+            return 2;
+        }
+        if (!tr_settings_normalized_manual_token(argv[1], manual_token, sizeof(manual_token))) {
+            fprintf(stderr, "%s\n", TR_MANUAL_TOKEN_REQUIREMENT);
+            return 1;
+        }
+        snprintf(json, sizeof(json), "{\"token\":\"%s\"}", manual_token);
+    } else if (strcmp(action, "pin-token") == 0) {
+        if (argc != 1) {
+            fprintf(stderr, "Usage: tailremote direct pin-token\n");
+            return 2;
+        }
+        has_pinned = true;
+        want_pinned = true;
+        snprintf(json, sizeof(json), "{\"pinned\":true}");
+    } else if (strcmp(action, "unpin-token") == 0) {
+        if (argc != 1) {
+            fprintf(stderr, "Usage: tailremote direct unpin-token\n");
+            return 2;
+        }
+        has_pinned = true;
+        want_pinned = false;
+        snprintf(json, sizeof(json), "{\"pinned\":false}");
+    } else {
+        fprintf(stderr, "Unknown direct subcommand: %s\n%s\n", action, usage);
+        return 2;
+    }
+
+    const uint16_t local_port = 7442;
+    direct_post_err_t perr = DIRECT_POST_OK;
+    char err_msg[192] = {0};
+    tr_jv_t *resp = post_local_direct(local_port, json, &perr, err_msg, sizeof(err_msg));
+
+    if (!resp) {
+        if (perr != DIRECT_POST_NOT_RUNNING) {
+            fprintf(stderr, "%s\n", err_msg[0] ? err_msg : "Could not update Direct Network settings.");
+            return 1;
+        }
+        /* Host is not running: mutate the saved settings so the change applies on next start. */
+        tr_direct_settings_t cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        tr_settings_load_direct(&cfg);
+        if (has_enabled) cfg.enabled = want_enabled;
+        if (has_port) {
+            if (!tr_settings_is_valid_direct_port((int)direct_port, local_port)) {
+                fprintf(stderr, "Direct port must be between 1024 and 65535 (excluding 7443 and 17581).\n");
+                return 1;
+            }
+            cfg.port = (uint16_t)direct_port;
+        }
+        if (manual_token[0]) {
+            snprintf(cfg.token, sizeof(cfg.token), "%s", manual_token);
+            cfg.token_pinned = true;
+        }
+        if (has_pinned) {
+            if (want_pinned && !cfg.token[0] &&
+                tr_host_generate_direct_token(cfg.token, sizeof(cfg.token)) != 0) {
+                fprintf(stderr, "Failed to generate Direct Network token.\n");
+                return 1;
+            }
+            cfg.token_pinned = want_pinned;
+        }
+        if (want_rotate) {
+            if (cfg.token_pinned) {
+                fprintf(stderr, "Access token is fixed. Release it with `tailremote direct unpin-token` before generating a new one.\n");
+                return 1;
+            }
+            if (tr_host_generate_direct_token(cfg.token, sizeof(cfg.token)) != 0) {
+                fprintf(stderr, "Failed to generate Direct Network token.\n");
+                return 1;
+            }
+        } else if (cfg.enabled && !cfg.token[0]) {
+            if (tr_host_generate_direct_token(cfg.token, sizeof(cfg.token)) != 0) {
+                fprintf(stderr, "Failed to generate Direct Network token.\n");
+                return 1;
+            }
+        }
+        if (cfg.port == 0) cfg.port = TR_DIRECT_DEFAULT_PORT;
+        if (!tr_settings_save_direct(&cfg)) {
+            fprintf(stderr, "Failed to save Direct Network settings.\n");
+            return 1;
+        }
+        printf("Direct:     %s (port %u%s; starts on next `tailremote up`)\n",
+               cfg.enabled ? "enabled" : "disabled", (unsigned)cfg.port,
+               cfg.token_pinned ? " \xc2\xb7 token fixed" : "");
+        print_direct_urls(&cfg);
+        return 0;
+    }
+
+    bool enabled = tr_jv_bool(tr_jv_get(resp, "enabled"), false);
+    int64_t port = tr_jv_i64(tr_jv_get(resp, "port"), TR_DIRECT_DEFAULT_PORT);
+    bool pinned = tr_jv_bool(tr_jv_get(resp, "tokenPinned"), false);
+    const char *token = tr_jv_str(tr_jv_get(resp, "token"), "");
+    printf("Direct:     %s (port %lld%s)\n", enabled ? "enabled" : "disabled",
+           (long long)port, pinned ? " \xc2\xb7 token fixed" : "");
+    if (enabled) {
+        char ips[8][64];
+        size_t n = tr_tailscale_local_ipv4s(ips, 8);
+        if (n > 0 && token && token[0]) {
+            printf("URLs:\n");
+            for (size_t i = 0; i < n; ++i) {
+                char url[320];
+                tr_host_format_direct_share_url(ips[i], (uint16_t)port, token, url, sizeof(url));
+                if (url[0]) printf("  %s\n", url);
+            }
+        }
+    }
+    tr_json_free(resp);
+    return 0;
 }
 
 static bool has_executable_in_path(const char *name) {
@@ -350,9 +650,11 @@ static int cmd_status(int argc, char **argv) {
 
     const tr_jv_t *direct = tr_jv_get(root, "direct");
     bool direct_enabled = tr_jv_bool(tr_jv_get(direct, "enabled"), false);
-    int64_t direct_port = tr_jv_i64(tr_jv_get(direct, "port"), 7444);
+    int64_t direct_port = tr_jv_i64(tr_jv_get(direct, "port"), TR_DIRECT_DEFAULT_PORT);
+    bool direct_pinned = tr_jv_bool(tr_jv_get(direct, "tokenPinned"), false);
     if (direct_enabled) {
-        printf("Direct:     enabled (port %lld)\n", (long long)direct_port);
+        printf("Direct:     enabled (port %lld%s)\n", (long long)direct_port,
+               direct_pinned ? ", token fixed" : "");
     } else {
         printf("Direct:     disabled\n");
     }
@@ -673,6 +975,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "up") == 0) {
         return cmd_up(argc - 2, argv + 2);
+    }
+    if (strcmp(argv[1], "direct") == 0) {
+        return cmd_direct(argc - 2, argv + 2);
     }
     fprintf(stderr, "Unknown command: %s\n\n", argv[1]);
     print_help();

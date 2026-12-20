@@ -17,9 +17,32 @@
 #define TR_KEY_0         11
 #define TR_KEY_BACKSPACE 14
 #define TR_KEY_Q         16
+#define TR_KEY_W         17
+#define TR_KEY_E         18
 #define TR_KEY_R         19
+#define TR_KEY_T         20
+#define TR_KEY_Y         21
+#define TR_KEY_U         22
+#define TR_KEY_I         23
+#define TR_KEY_O         24
+#define TR_KEY_P         25
+#define TR_KEY_L         26
 #define TR_KEY_ENTER     28
+#define TR_KEY_A         30
+#define TR_KEY_S         31
+#define TR_KEY_D         32
+#define TR_KEY_F         33
+#define TR_KEY_G         34
+#define TR_KEY_H         35
+#define TR_KEY_J         36
+#define TR_KEY_K         37
+#define TR_KEY_Z         44
+#define TR_KEY_X         45
 #define TR_KEY_C         46
+#define TR_KEY_V         47
+#define TR_KEY_B         48
+#define TR_KEY_N         49
+#define TR_KEY_M         50
 #define TR_KEY_F5        63
 #define TR_KEY_KP7       71
 #define TR_KEY_KP8       72
@@ -322,6 +345,39 @@ static int keycode_to_digit(uint32_t key) {
     return -1;
 }
 
+/* evdev USB HID keycodes for the 26 ASCII letters (QWERTY layout positions). */
+static char keycode_to_letter(uint32_t key) {
+    switch (key) {
+    case TR_KEY_A: return 'A';
+    case TR_KEY_B: return 'B';
+    case TR_KEY_C: return 'C';
+    case TR_KEY_D: return 'D';
+    case TR_KEY_E: return 'E';
+    case TR_KEY_F: return 'F';
+    case TR_KEY_G: return 'G';
+    case TR_KEY_H: return 'H';
+    case TR_KEY_I: return 'I';
+    case TR_KEY_J: return 'J';
+    case TR_KEY_K: return 'K';
+    case TR_KEY_L: return 'L';
+    case TR_KEY_M: return 'M';
+    case TR_KEY_N: return 'N';
+    case TR_KEY_O: return 'O';
+    case TR_KEY_P: return 'P';
+    case TR_KEY_Q: return 'Q';
+    case TR_KEY_R: return 'R';
+    case TR_KEY_S: return 'S';
+    case TR_KEY_T: return 'T';
+    case TR_KEY_U: return 'U';
+    case TR_KEY_V: return 'V';
+    case TR_KEY_W: return 'W';
+    case TR_KEY_X: return 'X';
+    case TR_KEY_Y: return 'Y';
+    case TR_KEY_Z: return 'Z';
+    default: return '\0';
+    }
+}
+
 static void on_keyboard_key(void *data, struct wl_keyboard *kbd, uint32_t serial,
                             uint32_t time, uint32_t key, uint32_t state) {
     (void)kbd; (void)serial; (void)time;
@@ -355,6 +411,43 @@ static void on_keyboard_key(void *data, struct wl_keyboard *kbd, uint32_t serial
                 p->state.port_buf[len] = (char)('0' + digit);
                 p->state.port_buf[len + 1] = '\0';
                 p->state.port_err = false;
+                p->dirty = true;
+            }
+            return;
+        }
+    }
+
+    if (p->state.token_editing) {
+        if (key == TR_KEY_ESC) {
+            p->state.token_editing = false;
+            p->state.token_err = false;
+            p->dirty = true;
+            return;
+        }
+        if (key == TR_KEY_ENTER || key == TR_KEY_KPENTER) {
+            tr_panel_action_commit_token_edit(p);
+            return;
+        }
+        if (key == TR_KEY_BACKSPACE) {
+            size_t len = strlen(p->state.token_buf);
+            if (len > 0) {
+                p->state.token_buf[len - 1] = '\0';
+                p->state.token_err = false;
+                p->dirty = true;
+            }
+            return;
+        }
+        char ch = keycode_to_letter(key);
+        if (!ch) {
+            int digit = keycode_to_digit(key);
+            if (digit >= 0) ch = (char)('0' + digit);
+        }
+        if (ch) {
+            size_t len = strlen(p->state.token_buf);
+            if (len < TR_MANUAL_TOKEN_MAX_LEN) {
+                p->state.token_buf[len] = ch;
+                p->state.token_buf[len + 1] = '\0';
+                p->state.token_err = false;
                 p->dirty = true;
             }
             return;
@@ -502,14 +595,29 @@ void tr_panel_fuzz_step(tr_wl_panel_t *p, uint64_t *rng) {
         if (p->state.share_tab != TR_TAB_DIRECT) fuzz_click_rect(p, p->layout.tab_direct);
         if (!p->state.direct_enabled) fuzz_click_rect(p, p->layout.direct_toggle);
         if (p->state.direct_enabled) {
-            tr_rect_t t[5] = { p->layout.direct_copy, p->layout.direct_qr,
+            tr_rect_t t[7] = { p->layout.direct_copy, p->layout.direct_qr,
                                p->layout.direct_rotate, p->layout.direct_addr,
-                               p->layout.direct_port_pill };
-            uint64_t pick = fuzz_next(rng) % 5U;
+                               p->layout.direct_port_pill, p->layout.direct_token_pill,
+                               p->layout.direct_pin };
+            uint64_t pick = fuzz_next(rng) % 7U;
             fuzz_click_rect(p, t[pick]);
             if (pick == 4U && p->state.port_editing) {
                 on_keyboard_key(p, p->keyboard, 0, 0, TR_KEY_BACKSPACE, WL_KEYBOARD_KEY_STATE_PRESSED);
                 on_keyboard_key(p, p->keyboard, 0, 0, TR_KEY_1 + (uint32_t)(fuzz_next(rng) % 8U), WL_KEYBOARD_KEY_STATE_PRESSED);
+                on_keyboard_key(p, p->keyboard, 0, 0, (r & 32U) ? TR_KEY_ENTER : TR_KEY_ESC, WL_KEYBOARD_KEY_STATE_PRESSED);
+            }
+            if (pick == 5U && p->state.token_editing) {
+                static const uint32_t letter_keys[] = {
+                    TR_KEY_Q, TR_KEY_W, TR_KEY_E, TR_KEY_R, TR_KEY_T, TR_KEY_Y, TR_KEY_U, TR_KEY_I, TR_KEY_O, TR_KEY_P,
+                    TR_KEY_A, TR_KEY_S, TR_KEY_D, TR_KEY_F, TR_KEY_G, TR_KEY_H, TR_KEY_J, TR_KEY_K, TR_KEY_L,
+                    TR_KEY_Z, TR_KEY_X, TR_KEY_C, TR_KEY_V, TR_KEY_B, TR_KEY_N, TR_KEY_M,
+                };
+                uint64_t keypick = fuzz_next(rng) % (uint64_t)(10U + sizeof(letter_keys) / sizeof(letter_keys[0]));
+                uint32_t keysym = (keypick < 10U)
+                    ? (TR_KEY_1 + (uint32_t)(keypick % 9U))
+                    : letter_keys[(size_t)(keypick - 10U)];
+                on_keyboard_key(p, p->keyboard, 0, 0, TR_KEY_BACKSPACE, WL_KEYBOARD_KEY_STATE_PRESSED);
+                on_keyboard_key(p, p->keyboard, 0, 0, keysym, WL_KEYBOARD_KEY_STATE_PRESSED);
                 on_keyboard_key(p, p->keyboard, 0, 0, (r & 32U) ? TR_KEY_ENTER : TR_KEY_ESC, WL_KEYBOARD_KEY_STATE_PRESSED);
             }
         }

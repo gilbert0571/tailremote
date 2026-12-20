@@ -93,6 +93,8 @@ bool isValidDirectPort(int port) {
 
 static constexpr char kCrockfordAlphabet[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 static constexpr size_t kShortDirectTokenLen = 6;
+static constexpr size_t kManualDirectTokenMinLen = 6;
+static constexpr size_t kManualDirectTokenMaxLen = 32;
 
 std::string generateDirectToken(std::string* err) {
     uint8_t bytes[kShortDirectTokenLen]{};
@@ -137,11 +139,45 @@ std::string normalizeShortDirectCandidate(std::string_view candidate) {
     return out;
 }
 
+bool isValidManualDirectToken(std::string_view token) {
+    if (token.size() < kManualDirectTokenMinLen || token.size() > kManualDirectTokenMaxLen) return false;
+    for (char c : token) {
+        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z'))) return false;
+    }
+    // A hand-typed 6-character token has to survive the short-token normalization viewers use.
+    if (token.size() == kShortDirectTokenLen && !isShortDirectToken(token)) return false;
+    return true;
+}
+
+std::optional<std::string> normalizeManualDirectCandidate(std::string_view candidate) {
+    std::string out;
+    out.reserve(candidate.size());
+    for (unsigned char raw : candidate) {
+        if (raw == ' ' || raw == '\t' || raw == '\r' || raw == '\n' || raw == '-' || raw == '_') continue;
+        unsigned char c = raw;
+        if (c >= 'a' && c <= 'z') c = static_cast<unsigned char>(c - 32);
+        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z'))) return std::nullopt;
+        out.push_back(static_cast<char>(c));
+    }
+    return out;
+}
+
+std::optional<std::string> normalizedManualDirectToken(std::string_view candidate) {
+    auto normalized = normalizeManualDirectCandidate(candidate);
+    if (!normalized.has_value() || !isValidManualDirectToken(*normalized)) return std::nullopt;
+    return normalized;
+}
+
 bool directTokenMatches(std::string_view candidate, std::string_view expected) {
     if (isShortDirectToken(expected)) {
         return constantTimeEqual(normalizeShortDirectCandidate(candidate), expected);
     }
-    return constantTimeEqual(candidate, expected);
+    if (constantTimeEqual(candidate, expected)) return true;
+    // Manually chosen tokens are always uppercase, so let viewers type them the way they would
+    // type a generated code: any letter case, with spaces or separators ignored.
+    if (!isValidManualDirectToken(expected)) return false;
+    auto typed = normalizeManualDirectCandidate(candidate);
+    return typed.has_value() && constantTimeEqual(*typed, expected);
 }
 
 bool constantTimeEqual(std::string_view a, std::string_view b) {
@@ -161,6 +197,7 @@ DirectConfig loadDirectConfig() {
     int port = sub.i32("port", int(DirectConfig::kDefaultPort));
     cfg.port = isValidDirectPort(port) ? static_cast<uint16_t>(port) : DirectConfig::kDefaultPort;
     cfg.token = sub.str("token");
+    cfg.tokenPinned = sub.boolean("tokenPinned", false);
     return cfg;
 }
 
@@ -169,7 +206,8 @@ bool saveDirectConfig(const DirectConfig& cfg, std::string* err) {
         auto sub = root.addObj("directNetwork");
         sub.set("enabled", cfg.enabled)
            .set("port", cfg.port)
-           .set("token", cfg.token);
+           .set("token", cfg.token)
+           .set("tokenPinned", cfg.tokenPinned);
     }, err);
 }
 
@@ -352,7 +390,7 @@ std::string directQRURL(const std::string& ip, uint16_t port, const std::string&
 
 void writeDirectStatus(MutJsonVal payload, const DirectConfig& cfg, const std::string& error, bool includeToken) {
     auto ifaces = listDirectInterfaces();
-    payload.set("enabled", cfg.enabled).set("port", cfg.port);
+    payload.set("enabled", cfg.enabled).set("port", cfg.port).set("tokenPinned", cfg.tokenPinned);
     auto addresses = payload.addArr("addresses");
     std::vector<std::string> shareUrls;
     for (const auto& iface : ifaces) {

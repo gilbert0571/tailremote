@@ -36,16 +36,43 @@ FATAL_RE = re.compile(
 PASS_RE = re.compile(r"\[panel-fuzz\] PASS seed=(\d+) steps=(\d+) frames=(\d+)")
 
 
+MANUAL_TOKEN_MAX_LEN = 32
+SHORT_TOKEN_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def _normalize_manual_token(candidate: str) -> str | None:
+    """Mirror tr_settings_normalize_manual_token() + tr_settings_is_valid_manual_token()."""
+    out = []
+    for ch in candidate:
+        if ch in (" ", "\t", "\r", "\n", "-", "_"):
+            continue
+        if "a" <= ch <= "z":
+            out.append(ch.upper())
+        elif "0" <= ch <= "9" or "A" <= ch <= "Z":
+            out.append(ch)
+        else:
+            return None
+    token = "".join(out)
+    if not (6 <= len(token) <= MANUAL_TOKEN_MAX_LEN):
+        return None
+    if len(token) == 6 and any(ch not in SHORT_TOKEN_ALPHABET for ch in token):
+        return None
+    return token
+
+
 class MockHostState:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.direct_enabled = False
-        self.direct_port = 7444
+        self.direct_port = 8444
         self.direct_token = "a8f3c92e1b4d7065"
+        self.direct_token_pinned = False
         self.token_seq = 0
         self.status_hits = 0
         self.direct_toggles = 0
         self.direct_rotates = 0
+        self.direct_token_sets = 0
+        self.direct_pins = 0
 
 
 def start_mock_host(state: MockHostState) -> tuple[http.server.ThreadingHTTPServer, int]:
@@ -74,6 +101,7 @@ def start_mock_host(state: MockHostState) -> tuple[http.server.ThreadingHTTPServ
                             "enabled": state.direct_enabled,
                             "port": state.direct_port,
                             "token": state.direct_token,
+                            "tokenPinned": state.direct_token_pinned,
                         },
                         "update": {"current": "1.3.0-dev"},
                         "displays": [{"id": "eDP-1", "isVirtual": False, "headless": False}],
@@ -91,18 +119,49 @@ def start_mock_host(state: MockHostState) -> tuple[http.server.ThreadingHTTPServ
                 except json.JSONDecodeError:
                     self._send_json(400, {"error": "invalid json"})
                     return
+                token_req = data.get("token")
+                pinned_req = data.get("pinned")
+                rotate_req = data.get("rotate") is True or data.get("rotateToken") is True
+
                 with state.lock:
-                    if isinstance(data.get("enabled"), bool):
-                        state.direct_enabled = data["enabled"]
-                        state.direct_toggles += 1
-                    if data.get("rotate") is True:
+                    if isinstance(token_req, str):
+                        normalized = _normalize_manual_token(token_req)
+                        if normalized is None:
+                            self._send_json(
+                                400,
+                                {
+                                    "error": "Access token must be 6-32 letters or digits "
+                                    "(a 6-character token cannot contain O, I, or L)."
+                                },
+                            )
+                            return
+                        state.direct_token = normalized
+                        state.direct_token_pinned = True
+                        state.direct_token_sets += 1
+                    if isinstance(pinned_req, bool):
+                        if pinned_req and not state.direct_token:
+                            state.token_seq += 1
+                            state.direct_token = f"pin{state.token_seq:013x}"
+                        state.direct_token_pinned = pinned_req
+                        state.direct_pins += 1
+                    if rotate_req:
+                        if state.direct_token_pinned:
+                            self._send_json(
+                                409,
+                                {"error": "Access token is fixed. Release the fixed token before generating a new one."},
+                            )
+                            return
                         state.token_seq += 1
                         state.direct_token = f"rot{state.token_seq:013x}"
                         state.direct_rotates += 1
+                    if isinstance(data.get("enabled"), bool):
+                        state.direct_enabled = data["enabled"]
+                        state.direct_toggles += 1
                     payload = {
                         "enabled": state.direct_enabled,
                         "port": state.direct_port,
                         "token": state.direct_token,
+                        "tokenPinned": state.direct_token_pinned,
                     }
                 self._send_json(200, payload)
                 return
@@ -387,6 +446,8 @@ def run_l2_fuzz(
     start_rss = end_rss = peak_rss = 0
     toggles_before = state.direct_toggles
     rotates_before = state.direct_rotates
+    token_sets_before = state.direct_token_sets
+    pins_before = state.direct_pins
 
     for s_idx, (s_seed, s_steps) in enumerate(sessions):
         if time.monotonic() >= deadline:
@@ -474,6 +535,8 @@ def run_l2_fuzz(
     rss_delta_kb = end_rss - start_rss
     direct_toggles = state.direct_toggles - toggles_before
     direct_rotates = state.direct_rotates - rotates_before
+    direct_token_sets = state.direct_token_sets - token_sets_before
+    direct_pins = state.direct_pins - pins_before
 
     if total_done < 200:
         raise RuntimeError(f"L2 executed only {total_done} steps (< 200)")
@@ -505,6 +568,8 @@ def run_l2_fuzz(
         "rss_delta_kb": rss_delta_kb,
         "direct_toggles": direct_toggles,
         "direct_rotates": direct_rotates,
+        "direct_token_sets": direct_token_sets,
+        "direct_pins": direct_pins,
         "webapp_launches": len(webapp_launches),
     }
 
@@ -560,6 +625,7 @@ def main() -> int:
                 f"rss={l2['rss_start_kb']}->{l2['rss_end_kb']}KiB "
                 f"(peak={l2['rss_peak_kb']}KiB, delta={l2['rss_delta_kb']:+d}KiB) "
                 f"direct_toggles={l2['direct_toggles']} direct_rotates={l2['direct_rotates']} "
+                f"direct_token_sets={l2['direct_token_sets']} direct_pins={l2['direct_pins']} "
                 f"({l2['elapsed_s']:.2f}s)"
             )
     except Exception as exc:

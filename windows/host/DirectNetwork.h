@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include "Json.h"
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -8,8 +9,9 @@
 namespace tv {
 
 struct DirectConfig {
-    static constexpr uint16_t kDefaultPort = 7444;
+    static constexpr uint16_t kDefaultPort = 8444;
     bool enabled = false;
+    bool tokenPinned = false;
     uint16_t port = kDefaultPort;
     std::string token;
 };
@@ -20,10 +22,18 @@ struct DirectInterface {
     std::string label;
 };
 
+inline constexpr std::string_view kManualDirectTokenRequirement =
+    "Access token must be 6-32 letters or digits (a 6-character token cannot contain O, I, or L).";
+inline constexpr std::string_view kDirectPinnedTokenConflict =
+    "Access token is fixed. Release the fixed token before generating a new one.";
+
 bool isValidDirectPort(int port);
 std::string generateDirectToken(std::string* err = nullptr);
 bool isShortDirectToken(std::string_view token);
 std::string normalizeShortDirectCandidate(std::string_view candidate);
+bool isValidManualDirectToken(std::string_view token);
+std::optional<std::string> normalizeManualDirectCandidate(std::string_view candidate);
+std::optional<std::string> normalizedManualDirectToken(std::string_view candidate);
 bool directTokenMatches(std::string_view candidate, std::string_view expected);
 bool constantTimeEqual(std::string_view a, std::string_view b);
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "DirectNetwork.h"
 #include "HttpClient.h"
 #include "I18n.h"
 #include "SettingsStore.h"
@@ -33,8 +34,9 @@ struct Snapshot {
     int displays = 0, connections = 0;
     bool reachable = false, login = false, remoteUnlock = false, writeFailed = false;
     bool directEnabled = false;
-    int directPort = 7444;
-    std::wstring directError;
+    bool directTokenPinned = false;
+    int directPort = tv::DirectConfig::kDefaultPort;
+    std::wstring directToken, directError;
     std::vector<DirectAddress> directAddresses;
     std::string language = tv::i18n::detectSystemLanguage();
     std::string deviceType = tv::deviceType();
@@ -149,7 +151,9 @@ inline Snapshot fetch(std::optional<bool> setting) {
     s.remoteUnlock = status.boolean("remoteUnlock", s.remoteUnlock);
     if (auto d = status["direct"]; d.isObject()) {
         s.directEnabled = d.boolean("enabled", false);
-        s.directPort = d.i32("port", 7444);
+        s.directTokenPinned = d.boolean("tokenPinned", false);
+        s.directPort = d.i32("port", int(tv::DirectConfig::kDefaultPort));
+        s.directToken = wide(d.str("token"));
         s.directError = wide(d.str("error"));
         d["addresses"].forEachArray([&](tv::JsonVal a) {
             if (!a.isObject()) return;

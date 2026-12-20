@@ -91,6 +91,9 @@ void printHelp() {
         "  tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener\n"
         "  tailremote direct off              Disable Direct Network listener\n"
         "  tailremote direct rotate-token     Generate a new Direct Network passcode\n"
+        "  tailremote direct set-token <CODE> Use your own Direct Network access token (fixes it)\n"
+        "  tailremote direct pin-token        Keep the current access token across on/off\n"
+        "  tailremote direct unpin-token      Release the fixed access token\n"
         "  tailremote display add [--width W] [--height H] [--hidpi]\n"
         "                                     Create or resize the virtual display\n"
         "  tailremote display remove          Remove the virtual display\n"
@@ -192,12 +195,15 @@ std::optional<int> intFlag(const std::string& name, const std::vector<std::strin
 
 int runDirect(const std::vector<std::string>& args) {
     if (args.size() < 3) {
-        return fail("Usage: tailremote direct on [--port N] | off | rotate-token");
+        return fail("Usage: tailremote direct on [--port N] | off | rotate-token | set-token <CODE> | pin-token | "
+                    "unpin-token");
     }
     const std::string& action = args[2];
     auto payloadDoc = MutJsonDoc::object();
     std::optional<bool> setEnabled;
     std::optional<int> setPort;
+    std::optional<std::string> manualToken;
+    std::optional<bool> pinned;
     bool rotateToken = false;
     if (action == "on") {
         setEnabled = true;
@@ -210,8 +216,23 @@ int runDirect(const std::vector<std::string>& args) {
         setEnabled = false;
         payloadDoc.root().set("enabled", false);
     } else if (action == "rotate-token") {
+        if (args.size() != 3) return fail("Usage: tailremote direct rotate-token");
         rotateToken = true;
         payloadDoc.root().set("rotateToken", true);
+    } else if (action == "set-token") {
+        if (args.size() != 4) return fail("Usage: tailremote direct set-token <CODE>");
+        auto normalized = normalizedManualDirectToken(args[3]);
+        if (!normalized.has_value()) return fail(std::string(kManualDirectTokenRequirement));
+        manualToken = *normalized;
+        payloadDoc.root().set("token", *normalized);
+    } else if (action == "pin-token") {
+        if (args.size() != 3) return fail("Usage: tailremote direct pin-token");
+        pinned = true;
+        payloadDoc.root().set("pinned", true);
+    } else if (action == "unpin-token") {
+        if (args.size() != 3) return fail("Usage: tailremote direct unpin-token");
+        pinned = false;
+        payloadDoc.root().set("pinned", false);
     } else {
         return fail("Unknown direct subcommand: " + action);
     }
@@ -231,7 +252,28 @@ int runDirect(const std::vector<std::string>& args) {
                 return fail("Direct port must be between 1024 and 65535 (excluding 7443 and 17581).");
             cfg.port = static_cast<uint16_t>(*setPort);
         }
-        if (rotateToken || (cfg.enabled && cfg.token.empty())) {
+        if (manualToken) {
+            cfg.token = *manualToken;
+            // A hand-picked token is only useful if it survives restarts, so setting one pins it.
+            cfg.tokenPinned = true;
+        }
+        if (pinned) {
+            if (*pinned && cfg.token.empty()) {
+                std::string tokErr;
+                cfg.token = generateDirectToken(&tokErr);
+                if (cfg.token.empty()) return fail(tokErr.empty() ? "Failed to generate random token" : tokErr);
+            }
+            cfg.tokenPinned = *pinned;
+        }
+        if (rotateToken) {
+            if (cfg.tokenPinned) {
+                return fail("Access token is fixed. Release it with `tailremote direct unpin-token` before generating "
+                            "a new one.");
+            }
+            std::string tokErr;
+            cfg.token = generateDirectToken(&tokErr);
+            if (cfg.token.empty()) return fail(tokErr.empty() ? "Failed to generate random token" : tokErr);
+        } else if (cfg.enabled && cfg.token.empty()) {
             std::string tokErr;
             cfg.token = generateDirectToken(&tokErr);
             if (cfg.token.empty()) return fail(tokErr.empty() ? "Failed to generate random token" : tokErr);
@@ -240,8 +282,8 @@ int runDirect(const std::vector<std::string>& args) {
         if (!saveDirectConfig(cfg, &saveErr)) {
             return fail(saveErr.empty() ? "Could not save Direct Network settings." : saveErr);
         }
-        std::fprintf(stdout, "Direct:   %s (port %d; starts on next `tailremote start`)\n",
-                     cfg.enabled ? "enabled" : "disabled", cfg.port);
+        std::fprintf(stdout, "Direct:   %s (port %d%s; starts on next `tailremote start`)\n",
+                     cfg.enabled ? "enabled" : "disabled", cfg.port, cfg.tokenPinned ? ", token fixed" : "");
         if (cfg.enabled && !cfg.token.empty()) {
             auto ifaces = listDirectInterfaces();
             if (!ifaces.empty()) {
@@ -263,7 +305,8 @@ int runDirect(const std::vector<std::string>& args) {
     }
     bool enabled = parsed.root().boolean("enabled", false);
     int port = parsed.root().i32("port", int(DirectConfig::kDefaultPort));
-    std::fprintf(stdout, "Direct:   %s (port %d)\n", enabled ? "enabled" : "disabled", port);
+    std::fprintf(stdout, "Direct:   %s (port %d%s)\n", enabled ? "enabled" : "disabled", port,
+                 parsed.root().boolean("tokenPinned", false) ? ", token fixed" : "");
     if (enabled && parsed["urls"].isArray() && parsed["urls"].size() > 0) {
         std::fputs("URLs:\n", stdout);
         parsed["urls"].forEachArray([](JsonVal u) {

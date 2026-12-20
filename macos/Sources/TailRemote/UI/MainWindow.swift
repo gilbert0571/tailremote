@@ -238,6 +238,11 @@ final class HubViewController: NSViewController {
         directCard.onSelectAddress = { [weak self] in self?.model.selectedDirectAddress = $0 }
         directCard.onCopyLink = { [weak self] in self?.model.copyDirectURL() }
         directCard.onRotateToken = { [weak self] in self?.model.rotateDirectToken() }
+        directCard.onSetTokenPinned = { [weak self] in self?.model.setDirectTokenPinned($0) }
+        directCard.onSetToken = { [weak self] token, done in
+            guard let self else { done(nil); return }
+            self.model.setDirectToken(token, completion: done)
+        }
         directCard.onCopyErrorForAI = { [weak self] in self?.model.copyTroubleshootingForAI(.direct) }
         directCard.onSetPort = { [weak self] port, done in
             guard let self else { done(nil); return }
@@ -295,6 +300,7 @@ final class HubViewController: NSViewController {
         shareCard.isHidden = !permissionsReady
         if !permissionsReady {
             directCard.closePortPopover()
+            directCard.closeTokenPopover()
             permissionsBanner.update(state: state, lang: lang)
         } else {
             let showTailscale = state.shareTab == .tailscale
@@ -302,6 +308,7 @@ final class HubViewController: NSViewController {
             directCard.view.isHidden = showTailscale
             if showTailscale {
                 directCard.closePortPopover()
+                directCard.closeTokenPopover()
                 tailscaleCard.update(state: state, lang: lang)
             } else {
                 directCard.update(state: state, lang: lang)

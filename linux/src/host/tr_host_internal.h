@@ -89,6 +89,7 @@ struct tr_host {
     char hostname[128];
     const char *device_type;
     char direct_token[65];
+    bool direct_token_pinned;
     char local_key[65];
     bool local_key_written;
     char url[320];
@@ -133,11 +134,8 @@ struct tr_host {
 /* tr_host.c */
 uint64_t tr_host_now_ms(void);
 bool tr_host_generate_random_hex(char *out, size_t nbytes);
-int tr_host_generate_direct_token(char *out, size_t cap);
 bool tr_host_is_short_direct_token(const char *token);
 bool tr_host_direct_token_matches(const char *candidate, const char *expected);
-void tr_host_format_direct_share_url(const char *ip, uint16_t port, const char *token,
-                                     char *out, size_t cap);
 void tr_host_refresh_idle_inhibit_locked(tr_host_t *host);
 void tr_host_sync_sleep_inhibit(tr_host_t *host);
 bool tr_host_detach_session_locked(tr_host_t *host, tr_session_t *s);

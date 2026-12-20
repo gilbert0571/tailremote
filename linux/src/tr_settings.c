@@ -185,6 +185,64 @@ bool tr_settings_write_atomic_0600(const char *path, const char *data, size_t le
     return true;
 }
 
+static bool manual_token_char_allowed(unsigned char c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z');
+}
+
+static bool is_short_crockford_token(const char *token) {
+    static const char alphabet[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    if (!token || strlen(token) != TR_DIRECT_SHORT_TOKEN_LEN) return false;
+    for (size_t i = 0; i < TR_DIRECT_SHORT_TOKEN_LEN; ++i) {
+        if (!strchr(alphabet, (int)token[i])) return false;
+    }
+    return true;
+}
+
+bool tr_settings_normalize_manual_token(const char *candidate, char *out, size_t cap) {
+    if (!candidate || !out || cap == 0) return false;
+    size_t n = 0;
+    for (const unsigned char *p = (const unsigned char *)candidate; *p; ++p) {
+        unsigned char c = *p;
+        if (c == 0x20 || c == 0x09 || c == 0x0D || c == 0x0A || c == 0x2D || c == 0x5F) {
+            continue;
+        }
+        if (c >= 'a' && c <= 'z') c = (unsigned char)(c - 'a' + 'A');
+        if (!manual_token_char_allowed(c)) {
+            out[0] = '\0';
+            return false;
+        }
+        if (n + 1 >= cap) {
+            out[0] = '\0';
+            return false;
+        }
+        out[n++] = (char)c;
+    }
+    out[n] = '\0';
+    return true;
+}
+
+bool tr_settings_is_valid_manual_token(const char *token) {
+    if (!token) return false;
+    size_t len = strlen(token);
+    if (len < TR_MANUAL_TOKEN_MIN_LEN || len > TR_MANUAL_TOKEN_MAX_LEN) return false;
+    for (size_t i = 0; i < len; ++i) {
+        if (!manual_token_char_allowed((unsigned char)token[i])) return false;
+    }
+    /* 6-character tokens stay in the generated short-token alphabet so the tolerant
+       short-code normalization never has to rewrite a typed character. */
+    if (len == TR_DIRECT_SHORT_TOKEN_LEN && !is_short_crockford_token(token)) return false;
+    return true;
+}
+
+bool tr_settings_normalized_manual_token(const char *candidate, char *out, size_t cap) {
+    if (!tr_settings_normalize_manual_token(candidate, out, cap)) return false;
+    if (!tr_settings_is_valid_manual_token(out)) {
+        if (out && cap > 0) out[0] = '\0';
+        return false;
+    }
+    return true;
+}
+
 bool tr_settings_is_valid_direct_port(int port, uint16_t host_port) {
     if (port < 1024 || port > 65535) return false;
     if (port == 7443 || port == 17581) return false;
@@ -272,6 +330,7 @@ static void parse_direct_from_doc(const tr_jv_t *root, tr_direct_settings_t *out
     if (tok && tok[0]) {
         snprintf(out->token, sizeof(out->token), "%s", tok);
     }
+    out->token_pinned = tr_jv_bool(tr_jv_get(dn, "tokenPinned"), false);
 }
 
 static bool parse_share_tab_from_doc(const tr_jv_t *root) {
@@ -290,6 +349,7 @@ static bool write_settings_state_locked(const char *path,
     tr_jb_kv_bool(&jb, "enabled", dn->enabled);
     tr_jb_kv_uint(&jb, "port", dn->port ? dn->port : TR_DIRECT_DEFAULT_PORT);
     tr_jb_kv_str(&jb, "token", dn->token);
+    tr_jb_kv_bool(&jb, "tokenPinned", dn->token_pinned);
     tr_jb_obj_end(&jb);
     tr_jb_kv_str(&jb, "shareTab", share_tab_direct ? "direct" : "tailscale");
     tr_jb_obj_end(&jb);

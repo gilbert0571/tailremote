@@ -87,7 +87,13 @@ final class HostController {
     }
 
     @inline(never)
-    private func buildNextDirectConfig(enabled: Bool?, port: UInt16?, rotateToken: Bool) throws -> DirectNetworkConfig {
+    private func buildNextDirectConfig(
+        enabled: Bool?,
+        port: UInt16?,
+        rotateToken: Bool,
+        token: String?,
+        pinned: Bool?
+    ) throws -> DirectNetworkConfig {
         var next = directConfig
         if let enabled { next.enabled = enabled }
         if let port {
@@ -96,7 +102,29 @@ final class HostController {
             }
             next.port = port
         }
-        if rotateToken || (next.enabled && next.token.isEmpty) {
+        if let manualToken = token {
+            guard let normalized = DirectNetworkConfig.normalizedManualToken(manualToken) else {
+                throw PlatformError(DirectNetworkConfig.manualTokenRequirement, status: 400)
+            }
+            next.token = normalized
+            // A hand-picked token is only useful if it survives restarts, so setting one pins it.
+            next.tokenPinned = true
+        }
+        if let pinned {
+            if pinned && next.token.isEmpty {
+                next.token = DirectNetworkConfig.generateToken()
+            }
+            next.tokenPinned = pinned
+        }
+        if rotateToken {
+            guard !next.tokenPinned else {
+                throw PlatformError(
+                    "Access token is fixed. Release the fixed token before generating a new one.",
+                    status: 409
+                )
+            }
+            next.token = DirectNetworkConfig.generateToken()
+        } else if next.enabled && next.token.isEmpty {
             next.token = DirectNetworkConfig.generateToken()
         }
         return next
@@ -106,6 +134,8 @@ final class HostController {
         enabled: Bool? = nil,
         port: UInt16? = nil,
         rotateToken: Bool = false,
+        token: String? = nil,
+        pinned: Bool? = nil,
         completion: @escaping @MainActor (Result<DirectNetworkConfig, Error>) -> Void
     ) {
         if directUpdating {
@@ -114,12 +144,26 @@ final class HostController {
                     completion(.failure(PlatformError("Host unavailable.", status: 500)))
                     return
                 }
-                self.runUpdateDirect(enabled: enabled, port: port, rotateToken: rotateToken, completion: completion)
+                self.runUpdateDirect(
+                    enabled: enabled,
+                    port: port,
+                    rotateToken: rotateToken,
+                    token: token,
+                    pinned: pinned,
+                    completion: completion
+                )
             }
             return
         }
         directUpdating = true
-        runUpdateDirect(enabled: enabled, port: port, rotateToken: rotateToken, completion: completion)
+        runUpdateDirect(
+            enabled: enabled,
+            port: port,
+            rotateToken: rotateToken,
+            token: token,
+            pinned: pinned,
+            completion: completion
+        )
     }
 
     private func finishDirectUpdate() {
@@ -135,11 +179,19 @@ final class HostController {
         enabled: Bool?,
         port: UInt16?,
         rotateToken: Bool,
+        token: String?,
+        pinned: Bool?,
         completion: @escaping @MainActor (Result<DirectNetworkConfig, Error>) -> Void
     ) {
         let next: DirectNetworkConfig
         do {
-            next = try buildNextDirectConfig(enabled: enabled, port: port, rotateToken: rotateToken)
+            next = try buildNextDirectConfig(
+                enabled: enabled,
+                port: port,
+                rotateToken: rotateToken,
+                token: token,
+                pinned: pinned
+            )
         } catch {
             directError = error.localizedDescription
             finishDirectUpdate()
@@ -207,6 +259,7 @@ final class HostController {
             "enabled": directConfig.enabled,
             "listening": directListening,
             "port": Int(directConfig.port),
+            "tokenPinned": directConfig.tokenPinned,
             "addresses": addresses
         ]
         if let directError { payload["error"] = directError }
@@ -354,12 +407,22 @@ final class HostController {
         return ["ok": true, "mac": mac, "via": localName, "relayed": false]
     }
 
+    private struct ParsedDirectPost {
+        let enabled: Bool?
+        let port: UInt16?
+        let rotateToken: Bool
+        let token: String?
+        let pinned: Bool?
+    }
+
     @inline(never)
-    private func parseDirectPost(_ req: HostRequest) throws -> (enabled: Bool?, port: UInt16?, rotateToken: Bool) {
+    private func parseDirectPost(_ req: HostRequest) throws -> ParsedDirectPost {
         guard req.local else { throw PlatformError("Local access required.", status: 403) }
         let body = try JSONObject.decode(req.body)
         let enabled = try JSONObject.optBool(body, "enabled")
         let rotateToken = try JSONObject.optBool(body, "rotateToken") == true
+        let token = try JSONObject.optString(body, "token")
+        let pinned = try JSONObject.optBool(body, "pinned")
         var portValue: UInt16?
         if let p = try JSONObject.optInt(body, "port") {
             guard (1024...65535).contains(p) else {
@@ -367,7 +430,7 @@ final class HostController {
             }
             portValue = UInt16(p)
         }
-        return (enabled, portValue, rotateToken)
+        return ParsedDirectPost(enabled: enabled, port: portValue, rotateToken: rotateToken, token: token, pinned: pinned)
     }
 
     private struct ParsedOffer {
@@ -695,7 +758,13 @@ final class HostController {
             case ("POST", "/api/direct"):
                 let parsed = try parseDirectPost(req)
                 _ = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<DirectNetworkConfig, Error>) in
-                    updateDirect(enabled: parsed.enabled, port: parsed.port, rotateToken: parsed.rotateToken) { cont.resume(with: $0) }
+                    updateDirect(
+                        enabled: parsed.enabled,
+                        port: parsed.port,
+                        rotateToken: parsed.rotateToken,
+                        token: parsed.token,
+                        pinned: parsed.pinned
+                    ) { cont.resume(with: $0) }
                 }
                 response = directStatusPayload(includeToken: true)
             case ("POST", "/api/offer"):

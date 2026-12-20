@@ -123,6 +123,18 @@ enum class Key {
     TimeMinAgoFmt,
     TimeHourAgoFmt,
     TimeDayAgoFmt,
+    DirectTokenTitle,
+    DirectTokenNone,
+    DirectTokenTooltip,
+    DirectTokenPopoverTitle,
+    DirectTokenPlaceholder,
+    DirectTokenHint,
+    DirectInvalidToken,
+    DirectPinBtn,
+    DirectPinnedBtn,
+    DirectPinTooltip,
+    DirectPinTooltipPinned,
+    DirectRotateTooltipPinned,
 
     // English-only technical errors (non-English tables omit these and fall back to kEn)
     DirectStatusNoInterface,

@@ -62,6 +62,8 @@ typedef struct {
     bool direct_enabled;
     uint16_t direct_port;
     char direct_token[64];
+    /* When true the access token is fixed: it survives Direct Network on/off toggles. */
+    bool direct_token_pinned;
     char direct_addrs[8][64];
     size_t direct_addr_count;
     size_t direct_addr_index;
@@ -74,6 +76,9 @@ typedef struct {
     bool port_editing;
     char port_buf[8];
     bool port_err;
+    bool token_editing;
+    char token_buf[40];
+    bool token_err;
 
     /* Cached AI CLI detection for One-Click Fix with AI */
     bool has_ai_cli;

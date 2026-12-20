@@ -229,8 +229,11 @@ void tr_panel_compute_layout(int w, int h, const tr_panel_state_t *st, tr_layout
     double qr_sz = (double)TR_QR_SIZE;
     double share_h = qr_sz + 2.0 * pad; /* 120px: exact 16px top/bottom/right around 88px QR */
     if (st && st->share_tab == TR_TAB_DIRECT) {
-        /* Divider at y + 66.5 (bottom 67.0); QR zone below has exact 16px top/bottom/right around 88px QR */
-        share_h = st->direct_enabled ? (67.0 + pad + qr_sz + pad) : 72.0;
+        /* Divider at y + 66.5 (bottom 67.0); QR zone below has exact 16px top/bottom/right around 88px QR.
+         * When Direct Network is on, the left column carries a third row (access token pill + pin button),
+         * so the card grows by 22px: 30 (interface) + 6 + 24 (token) + 8 + 32 (copy) fits the left column
+         * while the peers card keeps its 72px floor above the footer at TR_PANEL_MIN_H. */
+        share_h = st->direct_enabled ? (67.0 + pad + qr_sz + pad + 22.0) : 72.0;
     }
     l->share_card = (tr_rect_t){ m, share_y, cw, share_h };
 
@@ -272,10 +275,18 @@ void tr_panel_compute_layout(int w, int h, const tr_panel_state_t *st, tr_layout
         l->direct_qr.y + 8.0,
         addr_w, 30.0
     };
+    /* Access token row: token pill (left) + labeled pin button (right). tr_panel_render()
+     * re-measures the pin label and re-assigns both rects, exactly like direct_port_pill. */
+    double token_row_y = l->direct_addr.y + l->direct_addr.h + 6.0;
+    double pin_w = 92.0;
+    double token_w = addr_w - pin_w - 8.0;
+    if (token_w < 64.0) token_w = 64.0;
+    l->direct_token_pill = (tr_rect_t){ l->direct_addr.x, token_row_y, token_w, 24.0 };
+    l->direct_pin = (tr_rect_t){ l->direct_addr.x + addr_w - pin_w, token_row_y, pin_w, 24.0 };
     bool dn_ready = st && st->direct_url[0] && !st->direct_error[0];
     l->direct_copy = (tr_rect_t){
         l->share_card.x + pad,
-        l->direct_addr.y + l->direct_addr.h + 10.0,
+        l->direct_token_pill.y + l->direct_token_pill.h + 8.0,
         dn_ready ? 122.0 : ai_btn_w, 32.0
     };
     l->direct_rotate = (tr_rect_t){
@@ -393,6 +404,14 @@ tr_hit_t tr_panel_hit_test(const tr_layout_t *l, const tr_panel_state_t *st,
         if (st->direct_enabled) {
             if (st->direct_addr_count > 1 && rect_contains(l->direct_addr, x, y)) {
                 h.kind = TR_HIT_DIRECT_ADDR;
+                return h;
+            }
+            if (rect_contains(l->direct_token_pill, x, y)) {
+                h.kind = TR_HIT_DIRECT_TOKEN;
+                return h;
+            }
+            if (rect_contains(l->direct_pin, x, y)) {
+                h.kind = TR_HIT_DIRECT_PIN;
                 return h;
             }
             if (rect_contains(l->direct_copy, x, y)) {

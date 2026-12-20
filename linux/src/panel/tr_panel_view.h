@@ -212,6 +212,8 @@ typedef enum {
     TR_HIT_QR_BADGE,
     TR_HIT_DIRECT_TOGGLE,
     TR_HIT_DIRECT_PORT,
+    TR_HIT_DIRECT_TOKEN,
+    TR_HIT_DIRECT_PIN,
     TR_HIT_DIRECT_ADDR,
     TR_HIT_DIRECT_COPY,
     TR_HIT_DIRECT_ROTATE,
@@ -246,6 +248,8 @@ typedef struct {
     /* Direct Network (LAN / VPN) tab controls */
     tr_rect_t direct_toggle;
     tr_rect_t direct_port_pill;
+    tr_rect_t direct_token_pill;
+    tr_rect_t direct_pin;
     tr_rect_t direct_addr;
     tr_rect_t direct_copy;
     tr_rect_t direct_rotate;
@@ -309,6 +313,8 @@ void tr_panel_draw_checkbox(const tr_gfx_t *g, cairo_t *cr, tr_rect_t r,
                             bool checked, bool hovered, const tr_palette_t *pal);
 void tr_panel_draw_icon_refresh(const tr_gfx_t *g, cairo_t *cr,
                                 double cx, double cy, tr_rgba_t col);
+void tr_panel_draw_icon_pin(const tr_gfx_t *g, cairo_t *cr,
+                            double cx, double cy, bool filled, tr_rgba_t col);
 void tr_panel_draw_icon_device(const tr_gfx_t *g, cairo_t *cr,
                                double cx, double cy, bool is_desktop, tr_rgba_t col);
 void tr_panel_draw_signal_bars(const tr_gfx_t *g, cairo_t *cr,

@@ -112,6 +112,18 @@ extension AppLanguage {
     time.minAgo
     time.hourAgo
     time.dayAgo
+    direct.tokenTitle
+    direct.tokenNone
+    direct.tokenTooltip
+    direct.tokenSetTitle
+    direct.tokenPlaceholder
+    direct.tokenHint
+    direct.tokenInvalid
+    direct.pin
+    direct.pinned
+    direct.pinHelpOff
+    direct.pinHelpOn
+    direct.rotateHelpPinned
     """
 
     private static let rawTables: [(String, String)] = [
@@ -186,6 +198,18 @@ extension AppLanguage {
         {n}m ago
         {n}h ago
         {n}d ago
+        Token
+        none
+        Click to set your own access token
+        Access Token
+        MYROOM24
+        6-32 letters or digits · a token you set becomes fixed
+        Use 6-32 letters or digits. A 6-character token cannot contain O, I, or L.
+        Fix token
+        Fixed
+        Keep this access token when Direct Network is turned off and on again
+        Token fixed · reused when you turn Direct Network back on · click to release
+        Release the fixed token to generate a new one
         """),
         ("zh-Hans", """
         TailRemote · 仅本地
@@ -258,6 +282,18 @@ extension AppLanguage {
         {n} 分钟前
         {n} 小时前
         {n} 天前
+        口令
+        未设置
+        点击自定义访问口令
+        访问口令
+        MYROOM24
+        6-32 位字母或数字 · 手动设置口令后会自动固定
+        请输入 6-32 位字母或数字；6 位口令不能包含 O、I、L。
+        固定口令
+        已固定
+        固定后，关闭再打开直连网络仍使用当前口令
+        口令已固定，关闭再打开都会沿用 · 点击解除固定
+        解除固定后才能生成新口令
         """),
         ("zh-Hant", """
         TailRemote · 僅本機
@@ -330,6 +366,18 @@ extension AppLanguage {
         {n} 分鐘前
         {n} 小時前
         {n} 天前
+        權杖
+        未設定
+        點擊自訂存取權杖
+        存取權杖
+        MYROOM24
+        6-32 個字母或數字 · 手動設定權杖後會自動固定
+        請輸入 6-32 個字母或數字；6 字權杖不可包含 O、I、L。
+        固定權杖
+        已固定
+        固定後，關閉再開啟直連網路仍使用目前權杖
+        權杖已固定，關閉再開啟都會沿用 · 點擊解除固定
+        解除固定後才能產生新權杖
         """),
         ("ja", """
         TailRemote · ローカル
@@ -402,6 +450,18 @@ extension AppLanguage {
         {n}分前
         {n}時間前
         {n}日前
+        トークン
+        未設定
+        クリックしてアクセストークンを設定
+        アクセストークン
+        MYROOM24
+        6〜32 文字の英数字 · 手動で設定すると固定されます
+        6〜32 文字の英数字を使ってください。6 文字のトークンに O、I、L は使えません。
+        トークンを固定
+        固定済み
+        固定すると接続を切り替えても同じトークンを使い続けます
+        トークンは固定中 · 再度オンにしてもそのまま利用できます · クリックで解除
+        固定を解除すると新しいトークンを作成できます
         """),
         ("ko", """
         TailRemote · 로컬
@@ -474,6 +534,18 @@ extension AppLanguage {
         {n}분 전
         {n}시간 전
         {n}일 전
+        토큰
+        없음
+        클릭하여 액세스 토큰을 직접 설정
+        액세스 토큰
+        MYROOM24
+        6-32자 영문 대문자와 숫자 · 토큰을 설정하면 고정됩니다
+        6-32자의 영문 대문자와 숫자를 사용하세요. 6자리 토큰에는 O, I, L을 쓸 수 없습니다.
+        토큰 고정
+        고정됨
+        고정하면 연결을 껐다 켜도 같은 토큰을 사용합니다
+        토큰 고정 중 · 다시 켜도 그대로 사용됩니다 · 클릭하여 해제
+        고정을 해제해야 새 토큰을 만들 수 있습니다
         """),
         ("de", """
         TailRemote · Lokal
@@ -546,6 +618,18 @@ extension AppLanguage {
         vor {n} Min.
         vor {n} Std.
         vor {n} T.
+        Token
+        kein
+        Klicken, um ein eigenes Zugriffstoken festzulegen
+        Zugriffstoken
+        MYROOM24
+        6-32 Buchstaben oder Ziffern · ein gesetztes Token wird fixiert
+        Verwende 6-32 Buchstaben oder Ziffern. Ein 6-stelliges Token darf kein O, I oder L enthalten.
+        Token fixieren
+        Fixiert
+        Token behalten, wenn das Direktnetzwerk aus- und wieder eingeschaltet wird
+        Token fixiert · wird nach dem Einschalten weiterverwendet · klicken zum Lösen
+        Fixierung lösen, um ein neues Token zu erzeugen
         """),
         ("fr", """
         TailRemote · Local
@@ -618,6 +702,18 @@ extension AppLanguage {
         il y a {n} min
         il y a {n} h
         il y a {n} j
+        Jeton
+        aucun
+        Cliquer pour définir votre propre jeton
+        Jeton d'accès
+        MYROOM24
+        6 à 32 lettres ou chiffres · un jeton défini est épinglé
+        Utilisez 6 à 32 lettres ou chiffres. Un jeton de 6 caractères ne peut pas contenir O, I ou L.
+        Épingler le jeton
+        Épinglé
+        Conserver ce jeton quand le réseau direct est éteint puis rallumé
+        Jeton épinglé · réutilisé quand vous le rallumez · cliquer pour libérer
+        Libérez le jeton épinglé pour en générer un nouveau
         """),
         ("es", """
         TailRemote · Local
@@ -690,6 +786,18 @@ extension AppLanguage {
         hace {n} min
         hace {n} h
         hace {n} d
+        Token
+        sin token
+        Haz clic para definir tu propio token
+        Token de acceso
+        MYROOM24
+        6-32 letras o dígitos · al definir un token queda fijado
+        Usa 6-32 letras o dígitos. Un token de 6 caracteres no puede llevar O, I ni L.
+        Fijar token
+        Fijado
+        Mantén este token al apagar y encender la red directa
+        Token fijado · se reutiliza al volver a activarlo · haz clic para liberarlo
+        Libera el token fijado para generar uno nuevo
         """),
         ("pt", """
         TailRemote · Local
@@ -762,6 +870,18 @@ extension AppLanguage {
         há {n} min
         há {n} h
         há {n} d
+        Token
+        sem token
+        Clique para definir o seu próprio token
+        Token de acesso
+        MYROOM24
+        6-32 letras ou dígitos · definir um token fixa ele
+        Use 6-32 letras ou dígitos. Um token de 6 caracteres não pode conter O, I ou L.
+        Fixar token
+        Fixado
+        Manter este token ao desligar e ligar a rede direta
+        Token fixado · reutilizado ao reativar · clique para liberar
+        Liberte o token fixado para gerar um novo
         """),
     ]
 }

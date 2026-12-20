@@ -592,6 +592,16 @@ void activate(int id) {
         openPortPopover();
         return;
     }
+    case DirTokenPill: {
+        openTokenPopover();
+        return;
+    }
+    case DirPinBtn: {
+        auto doc = tv::MutJsonDoc::object();
+        doc.root().set("pinned", !model.directTokenPinned);
+        sendDirectAction(doc.dump());
+        return;
+    }
     case DirAddrCombo: {
         std::vector<PopupMenuItem> items;
         for (size_t i = 0; i < model.directAddresses.size(); ++i) {

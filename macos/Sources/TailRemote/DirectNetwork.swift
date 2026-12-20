@@ -3,20 +3,34 @@ import Foundation
 import Security
 
 struct DirectNetworkConfig: Equatable, Sendable {
-    static let defaultPort: UInt16 = 7444
+    static let defaultPort: UInt16 = 8444
 
     var enabled: Bool = false
     var port: UInt16 = defaultPort
     var token: String = ""
+    /// When true the access token is fixed: it survives Direct Network on/off toggles
+    /// and is never replaced by an automatic or requested rotation.
+    var tokenPinned: Bool = false
 
     var dictionary: [String: Any] {
-        ["enabled": enabled, "port": Int(port), "token": token]
+        [
+            "enabled": enabled,
+            "port": Int(port),
+            "token": token,
+            "tokenPinned": tokenPinned,
+        ]
     }
 
-    init(enabled: Bool = false, port: UInt16 = defaultPort, token: String = "") {
+    init(
+        enabled: Bool = false,
+        port: UInt16 = defaultPort,
+        token: String = "",
+        tokenPinned: Bool = false
+    ) {
         self.enabled = enabled
         self.port = port
         self.token = token
+        self.tokenPinned = tokenPinned
     }
 
     init?(dictionary dict: [String: Any]) {
@@ -26,6 +40,7 @@ struct DirectNetworkConfig: Equatable, Sendable {
         self.enabled = enabled
         self.port = UInt16(port)
         self.token = token
+        self.tokenPinned = JSONObject.bool(dict, "tokenPinned") ?? false
     }
 
     private static let crockfordAlphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ".utf8)
@@ -71,8 +86,56 @@ struct DirectNetworkConfig: Equatable, Sendable {
         if isShortToken(expected) {
             return constantTimeEqual(normalizeShortCandidate(candidate), expected)
         }
-        return constantTimeEqual(candidate, expected)
+        if constantTimeEqual(candidate, expected) { return true }
+        // Manually chosen tokens are always uppercase, so let viewers type them the way they
+        // would type a generated code: any letter case, with spaces or separators ignored.
+        guard isValidManualToken(expected), let typed = normalizeManualToken(candidate) else {
+            return false
+        }
+        return constantTimeEqual(typed, expected)
     }
+
+    // MARK: Manual (user-chosen) access tokens
+
+    static let manualTokenMinLength = 6
+    static let manualTokenMaxLength = 32
+
+    /// Uppercases a typed token and drops separators; nil when it contains unsupported characters.
+    static func normalizeManualToken(_ candidate: String) -> String? {
+        var out = [UInt8]()
+        out.reserveCapacity(candidate.utf8.count)
+        for raw in candidate.utf8 {
+            if raw == 0x20 || raw == 0x09 || raw == 0x0A || raw == 0x0D || raw == 0x2D || raw == 0x5F {
+                continue
+            }
+            var c = raw
+            if c >= 0x61 && c <= 0x7A { c -= 32 }
+            guard (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5A) else { return nil }
+            out.append(c)
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    /// Manual tokens are typed by hand on the viewer side, so they stay short enough to read
+    /// from the QR code and free of characters the short-token normalization would rewrite.
+    static func isValidManualToken(_ token: String) -> Bool {
+        let bytes = Array(token.utf8)
+        guard bytes.count >= manualTokenMinLength, bytes.count <= manualTokenMaxLength else { return false }
+        for b in bytes {
+            guard (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) else { return false }
+        }
+        if bytes.count == shortTokenLength && !isShortToken(token) { return false }
+        return true
+    }
+
+    static func normalizedManualToken(_ candidate: String) -> String? {
+        guard let normalized = normalizeManualToken(candidate), isValidManualToken(normalized) else {
+            return nil
+        }
+        return normalized
+    }
+
+    static let manualTokenRequirement = "Access token must be 6-32 letters or digits (a 6-character token cannot contain O, I, or L)."
 
     static func constantTimeEqual(_ a: String, _ b: String) -> Bool {
         let lhs = Array(a.utf8)
