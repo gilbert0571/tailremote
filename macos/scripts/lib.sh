@@ -158,7 +158,8 @@ plist["Label"] = label
 out_dir = os.path.join(app, "Contents", "Library", "LaunchDaemons")
 os.makedirs(out_dir, exist_ok=True)
 with open(os.path.join(out_dir, "%s.plist" % label), "wb") as fh:
-    plistlib.dump(plist, fh)
+    # Keep the same on-disk format as the shipped template.
+    plistlib.dump(plist, fh, fmt=plistlib.FMT_XML)
 for stale in os.listdir(out_dir):
     if stale != "%s.plist" % label:
         os.remove(os.path.join(out_dir, stale))
