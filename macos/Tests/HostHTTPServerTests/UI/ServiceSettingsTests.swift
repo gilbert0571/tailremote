@@ -100,6 +100,9 @@ final class ServiceSettingsTests: XCTestCase {
         XCTAssertTrue(presented[0].status.contains("action=enable"))
         XCTAssertTrue(presented[0].status.contains("status=notFound"))
         XCTAssertTrue(presented[0].status.contains("plist=\(PrivilegedDaemonService.plistName)"))
+        // The test bundle ships no LaunchDaemon, which is exactly what "Plist not found" means here.
+        XCTAssertFalse(PrivilegedDaemonService.helperBundled)
+        XCTAssertTrue(presented[0].status.contains("helper=notBundled"))
         XCTAssertFalse(model.lockScreenAccess)
     }
 

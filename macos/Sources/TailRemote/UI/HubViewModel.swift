@@ -624,7 +624,8 @@ final class HubViewModel {
     ) {
         let statusName = Self.serviceStatusName(status)
         let inApplications = Bundle.main.bundleURL.standardizedFileURL.path.hasPrefix("/Applications/")
-        let diagStatus = "action=\(enabled ? "enable" : "disable"), status=\(statusName), inApplications=\(inApplications)\(setting.extraStatus)"
+        let helperInfo = setting == .remoteUnlock ? ", helper=\(PrivilegedDaemonService.helperBundled ? "bundled" : "notBundled")" : ""
+        let diagStatus = "action=\(enabled ? "enable" : "disable"), status=\(statusName), inApplications=\(inApplications)\(setting.extraStatus)\(helperInfo)"
         let needsApproval = enabled && status == .requiresApproval
 
         if error != nil || needsApproval {

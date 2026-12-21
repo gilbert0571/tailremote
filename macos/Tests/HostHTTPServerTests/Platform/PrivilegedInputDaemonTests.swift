@@ -4,6 +4,55 @@ import XCTest
 @testable import TailRemote
 
 final class PrivilegedInputDaemonTests: XCTestCase {
+    func testDaemonIdentityStaysCanonicalForShippedBundle() {
+        let identity = PrivilegedDaemonService.identity(forBundleID: PrivilegedDaemonService.canonicalBundleID)
+        XCTAssertEqual(identity.label, "com.reddawn.tailremote.daemon")
+        XCTAssertEqual(identity.plistName, "com.reddawn.tailremote.daemon.plist")
+        XCTAssertEqual(identity.socketDirectory, "/var/run/tailremote")
+        XCTAssertEqual(identity.socketPath, "/var/run/tailremote/input.sock")
+        XCTAssertEqual(
+            PrivilegedDaemonService.identity(forBundleID: nil),
+            identity,
+            "a bundle without an identifier must not invent a variant lane"
+        )
+    }
+
+    func testDaemonIdentityIsIsolatedPerVariantBundle() {
+        let dev = PrivilegedDaemonService.identity(forBundleID: "com.reddawn.tailremote.dev")
+        XCTAssertEqual(dev.plistName, "com.reddawn.tailremote.dev.daemon.plist")
+        XCTAssertEqual(dev.socketDirectory, "/var/run/tailremote-dev")
+        XCTAssertEqual(dev.socketPath, "/var/run/tailremote-dev/input.sock")
+
+        // Nested variant ids flatten their separators, so every name stays a valid launchd label.
+        let copy = PrivilegedDaemonService.identity(forBundleID: "com.reddawn.tailremote.dev.my-copy")
+        XCTAssertEqual(copy.label, "com.reddawn.tailremote.dev-my-copy.daemon")
+        XCTAssertEqual(copy.plistName, "com.reddawn.tailremote.dev-my-copy.daemon.plist")
+        XCTAssertEqual(copy.socketDirectory, "/var/run/tailremote-dev-my-copy")
+
+        let foreign = PrivilegedDaemonService.identity(forBundleID: "org.example.Other_App")
+        XCTAssertEqual(foreign.label, "com.reddawn.tailremote.org-example-other-app.daemon")
+        XCTAssertNotEqual(foreign.socketDirectory, "/var/run/tailremote")
+
+        XCTAssertNotEqual(dev.socketPath, PrivilegedDaemonService.identity(forBundleID: nil).socketPath)
+    }
+
+    func testVariantTokenIsSafeForLaunchdLabelsAndSocketPaths() {
+        XCTAssertEqual(
+            PrivilegedDaemonService.variantToken(forBundleID: "com.reddawn.tailremote.Ünïcode/App"),
+            "n-code-app"
+        )
+        XCTAssertEqual(PrivilegedDaemonService.variantToken(forBundleID: "com.reddawn.tailremote."), "")
+        XCTAssertFalse(PrivilegedDaemonService.variantToken(forBundleID: "x").isEmpty)
+        // An id that sanitises to nothing still needs its own lane, never the shipped one.
+        let blank = PrivilegedDaemonService.identity(forBundleID: "com.reddawn.tailremote.")
+        XCTAssertEqual(blank.label, "com.reddawn.tailremote.variant.daemon")
+        XCTAssertEqual(blank.socketDirectory, "/var/run/tailremote-variant")
+        let long = PrivilegedDaemonService.identity(
+            forBundleID: "com.reddawn.tailremote." + String(repeating: "a", count: 200)
+        )
+        XCTAssertTrue(long.socketPath.utf8.count < 104, "sockaddr_un sun_path budget")
+    }
+
     func testIsAuthorizedPeerUID() {
         XCTAssertTrue(PrivilegedInputDaemon.isAuthorizedPeerUID(501, consoleUID: 501, hasConsoleUser: true))
         XCTAssertFalse(PrivilegedInputDaemon.isAuthorizedPeerUID(502, consoleUID: 501, hasConsoleUser: true))

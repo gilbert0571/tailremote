@@ -8,9 +8,78 @@ import SystemConfiguration
 /// Manages the embedded SMAppService LaunchDaemon used to inject HID events on the macOS Lock Screen.
 @MainActor
 enum PrivilegedDaemonService {
-    static let plistName = "com.reddawn.tailremote.daemon.plist"
-    nonisolated static let socketDirectory = "/var/run/tailremote"
-    nonisolated static let socketPath = "/var/run/tailremote/input.sock"
+    /// Bundle id of the shipped host. For that bundle every daemon name below stays byte-identical
+    /// to the historic one, so installs made by earlier versions keep their launchd registration
+    /// and their socket.
+    nonisolated static let canonicalBundleID = "com.reddawn.tailremote"
+
+    /// Names of the LaunchDaemon plus its socket, resolved from the bundle the code is running in.
+    struct Identity: Equatable {
+        let label: String
+        let plistName: String
+        let socketDirectory: String
+        let socketPath: String
+    }
+
+    /// launchd keys a system daemon on the plist `Label`, not on the bundle that shipped it, and the
+    /// socket directory is a single global path. A locally built variant (`.dev`, `.custom`, ...)
+    /// that reused the shipped names would hijack the installed host's lock-screen helper and then
+    /// leave a KeepAlive root daemon behind pointing at a bundle that a later rebuild deleted.
+    /// Deriving every name from the bundle id keeps each build in its own lane. Peer authentication
+    /// already ties the socket to one bundle: the daemon only accepts clients satisfying its own
+    /// designated requirement, so a variant socket cannot be driven by another build.
+    nonisolated static func identity(forBundleID bundleID: String?) -> Identity {
+        var variant = variantToken(forBundleID: bundleID)
+        if variant.isEmpty && bundleID != nil && bundleID != canonicalBundleID {
+            variant = "variant"  // e.g. an id that only differs by characters launchd rejects
+        }
+        let label: String
+        let socketDirectory: String
+        if variant.isEmpty {
+            label = "\(canonicalBundleID).daemon"
+            socketDirectory = "/var/run/tailremote"
+        } else {
+            label = "\(canonicalBundleID).\(variant).daemon"
+            socketDirectory = "/var/run/tailremote-\(variant)"
+        }
+        return Identity(
+            label: label,
+            plistName: "\(label).plist",
+            socketDirectory: socketDirectory,
+            socketPath: "\(socketDirectory)/input.sock"
+        )
+    }
+
+    /// `[a-z0-9-]` tag built from the part of the bundle id below the canonical one. Empty means the
+    /// shipped host, i.e. no variant suffix anywhere.
+    nonisolated static func variantToken(forBundleID bundleID: String?) -> String {
+        guard let bundleID, bundleID != canonicalBundleID else { return "" }
+        let remainder = bundleID.hasPrefix(canonicalBundleID + ".")
+            ? String(bundleID.dropFirst(canonicalBundleID.count + 1))
+            : bundleID
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-")
+        let folded = remainder.lowercased().unicodeScalars.map { scalar in
+            String(allowed.contains(scalar) ? Character(scalar) : "-")
+        }.joined()
+        // Dropping empty components trims leading/trailing separators and collapses runs of them.
+        return String(folded.split(separator: "-").joined(separator: "-").prefix(48))
+    }
+
+    nonisolated static var identity: Identity { identity(forBundleID: Bundle.main.bundleIdentifier) }
+
+    /// False when this bundle carries no helper for SMAppService to register, which is the case for
+    /// local builds that deliberately drop `Contents/Library/LaunchDaemons` before signing. Without
+    /// it the register call fails with "Plist not found" and only a diagnostic can say why.
+    nonisolated static var helperBundled: Bool {
+        let url = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Library/LaunchDaemons")
+            .appendingPathComponent(identity.plistName)
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    nonisolated static var plistName: String { identity.plistName }
+    nonisolated static var socketDirectory: String { identity.socketDirectory }
+    nonisolated static var socketPath: String { identity.socketPath }
 
     static var service: SMAppService {
         SMAppService.daemon(plistName: plistName)
