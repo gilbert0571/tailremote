@@ -586,7 +586,6 @@ final class DirectShareCard: NSObject {
     private let rotateButton = ModernButton(variant: .icon, compact: false, leadingSymbol: "arrow.clockwise")
     let codePill = HubActionControl()
     private let codeCaptionLabel = HubTheme.makeLabel("", size: 11, weight: .medium, color: .secondaryLabelColor)
-    private let codeValueLabel = HubTheme.makeLabel("", size: 13, weight: .semibold, monospaced: true)
     private let codeTimerLabel = HubTheme.makeLabel("", size: 11, weight: .medium, monospaced: true, color: .secondaryLabelColor)
     private let totpCaptionLabel = HubTheme.makeLabel("", size: 12.5, color: .secondaryLabelColor)
     private let totpSwitch = NSSwitch()
@@ -595,14 +594,17 @@ final class DirectShareCard: NSObject {
     private var qrBadge = QRCodeBadge()
 
     // The window is a fixed 500 pt wide and the QR badge sits next to the controls, so the token
-    // row needs a hard floor: the token, the masked rolling code and its countdown must never be
-    // squeezed away. The floor is measured from the labels (see refreshTokenRowWidth) but never
-    // allowed past the room the card actually has left.
+    // row needs a hard floor: the token and the code pill must never be squeezed away. The floor is
+    // measured from the labels (see refreshTokenRowWidth) but never allowed past the room the card
+    // actually has left.
     static let rotateButtonWidth: CGFloat = 30
     static let tokenRowSpacing: CGFloat = 6
     static let tokenPillMinWidth: CGFloat = 88
-    static let codePillMinWidth: CGFloat = 136
+    static let codePillMinWidth: CGFloat = 92
     static let tokenRowMaxFloor: CGFloat = 286
+    // The enrollment payload is denser than a one-click link, but the badge stays the same size in
+    // both modes: resizing it when two-step verification flips would shift every control in the card.
+    static let qrBadgeSize: CGFloat = 128
 
     private var currentInterfaces: [DirectNetworkInterface] = []
     private var selectedInterfaceAddress: String?
@@ -614,6 +616,7 @@ final class DirectShareCard: NSObject {
     private var portPopover: NSPopover?
     private var tokenPopover: NSPopover?
     private var tokenRowWidthFloor: NSLayoutConstraint?
+    private var codeCaptionAllowance: CGFloat = 0
 
     override init() {
         super.init()
@@ -724,17 +727,16 @@ final class DirectShareCard: NSObject {
         codePill.tracksHover = true
         codePill.customAccessibilityLabel = AppLanguage.shared.t("direct.codeTitle")
         codeCaptionLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        codeValueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         codeTimerLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         let codeStack = HubTheme.makeStack(
-            [codeCaptionLabel, codeValueLabel, codeTimerLabel],
+            [codeCaptionLabel, codeTimerLabel],
             orientation: .horizontal,
             alignment: .centerY,
             spacing: 5
         )
         codePill.addSubview(codeStack)
         codeStack.pinEdges(to: codePill, horizontal: 6, vertical: 5)
-        codePill.hoverLabel = codeValueLabel
+        codePill.hoverLabel = codeCaptionLabel
         codePill.hoverFill = (.labelColor, 0.06, 0.11)
         codePill.widthAnchor.constraint(greaterThanOrEqualToConstant: DirectShareCard.codePillMinWidth).isActive = true
         codePill.onClick = { [weak self] in
@@ -827,6 +829,10 @@ final class DirectShareCard: NSObject {
         }
 
         let shareURL = state.directShareURL
+        codeCaptionAllowance = max(
+            Self.textWidth(lang.t("direct.codeTitle"), font: codeCaptionLabel.font ?? .systemFont(ofSize: 11, weight: .medium)),
+            Self.textWidth(lang.t("share.copied"), font: codeCaptionLabel.font ?? .systemFont(ofSize: 11, weight: .medium))
+        )
         let totpOn = state.directTOTPEnabled
         currentTOTPEnabled = totpOn
 
@@ -840,12 +846,11 @@ final class DirectShareCard: NSObject {
         if totpOn {
             let justCopied = codeCopiedAt.map { Date().timeIntervalSince($0) < 1.6 } ?? false
             codeCaptionLabel.stringValue = justCopied ? lang.t("share.copied") : lang.t("direct.codeTitle")
-            codeValueLabel.stringValue = "······"
             codeTimerLabel.stringValue = String(format: "\u{21BB} %02ds", max(0, min(99, state.directTOTPSecondsLeft)))
             let codeHelp = lang.t("direct.codeHelp", ["period": String(TOTP.period)]) + " " + lang.t("direct.codeCopyHelp")
             codePill.toolTip = codeHelp
             codePill.customAccessibilityLabel = codeHelp
-            codePill.customAccessibilityValue = "······"
+            codePill.customAccessibilityValue = nil
             codePill.isEnabled = !state.directTOTPCode.isEmpty
             let addressTitle = lang.t("direct.copyAddress")
             configureCopyButton(copyButton, copied: state.directCopied, lang: lang, title: addressTitle, leadingSymbol: "link")
@@ -881,30 +886,36 @@ final class DirectShareCard: NSObject {
         rotateButton.toolTip = rotateHelp
         rotateButton.customAccessibilityLabel = rotateHelp
         rotateButton.isEnabled = !state.directTokenPinned
-        qrBadge.setPreferredSize(totpOn ? 128 : QRCodeBadge.badgeSize)
+        qrBadge.setPreferredSize(DirectShareCard.qrBadgeSize)
         qrBadge.update(url: state.directQRURL)
         refreshTokenRowWidth()
     }
 
-    // The token row lives next to the QR badge inside a fixed-width window, so its floor is
-    // measured from the labels that are actually on screen instead of hard-coded per language.
+    // The token row lives next to the QR badge inside a fixed-width window, so its floor is measured
+    // from the labels that are actually on screen instead of hard-coded per language.
     private func refreshTokenRowWidth() {
         let tokenText = ceil(tokenCaptionLabel.intrinsicContentSize.width)
             + min(ceil(tokenValueLabel.intrinsicContentSize.width), 170)
             + 17
         let tokenPillWidth = min(232, max(DirectShareCard.tokenPillMinWidth, tokenText))
-        var codePillWidth: CGFloat = 0
-        if !codePill.isHidden {
-            let codeText = ceil(codeCaptionLabel.intrinsicContentSize.width)
-                + ceil(codeValueLabel.intrinsicContentSize.width)
-                + ceil(codeTimerLabel.intrinsicContentSize.width)
-                + 22
-            codePillWidth = max(DirectShareCard.codePillMinWidth, codeText)
-        }
-        let spacing = codePill.isHidden ? DirectShareCard.tokenRowSpacing : DirectShareCard.tokenRowSpacing * 2
-        // A few points of slack so label rounding never turns a caption into an ellipsis.
-        let needed = tokenPillWidth + DirectShareCard.rotateButtonWidth + codePillWidth + spacing + 6
+        // The code pill only shows with two-step verification on, but its room is reserved in both
+        // modes: this row sets the width of the picker and the button rows above and below it, so
+        // flipping the 2FA switch must not move anything. The caption allowance covers the copied
+        // confirmation too, otherwise copying the code would widen the row for 1.6 s.
+        let codeText = max(codeCaptionAllowance, ceil(codeCaptionLabel.intrinsicContentSize.width))
+            + ceil(codeTimerLabel.intrinsicContentSize.width)
+            + 22
+        let codePillWidth = max(DirectShareCard.codePillMinWidth, codeText)
+        let needed = tokenPillWidth
+            + DirectShareCard.rotateButtonWidth
+            + codePillWidth
+            + DirectShareCard.tokenRowSpacing * 2
+            + 6
         tokenRowWidthFloor?.constant = min(DirectShareCard.tokenRowMaxFloor, max(200, needed))
+    }
+
+    private static func textWidth(_ string: String, font: NSFont) -> CGFloat {
+        ceil((string as NSString).size(withAttributes: [.font: font]).width)
     }
 
     @objc private func switchToggled(_ sender: NSSwitch) {

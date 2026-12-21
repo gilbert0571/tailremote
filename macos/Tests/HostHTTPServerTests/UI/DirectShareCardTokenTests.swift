@@ -96,13 +96,13 @@ final class DirectShareCardTokenTests: XCTestCase {
         }
         walk(card.view)
         XCTAssertFalse(labels.contains(code), "the card must never print the rolling passcode")
-        XCTAssertTrue(labels.contains("······"), "the passcode stays masked until it is copied")
+        XCTAssertTrue(labelWidths(in: card.codePill) { $0.contains("\u{00b7}") }.isEmpty, "the pill shows no dots: it never hints at the code")
         XCTAssertTrue(labels.contains(lang.t("direct.codeTitle")))
         XCTAssertTrue(
             labels.contains { $0.range(of: "^\u{21BB} \\d{2}s$", options: .regularExpression) != nil },
             "the countdown stays two digits wide so the pill never jitters"
         )
-        XCTAssertEqual(card.codePill.customAccessibilityValue as? String, "······")
+        XCTAssertNil(card.codePill.customAccessibilityValue as? String, "the accessibility value must not carry the code")
         XCTAssertTrue((card.codePill.toolTip ?? "").contains(lang.t("direct.codeCopyHelp")))
 
         var buttons: [ModernButton] = []
@@ -216,14 +216,13 @@ final class DirectShareCardTokenTests: XCTestCase {
         window.layoutIfNeeded()
 
         let row = try XCTUnwrap(card.tokenPill.superview)
-        XCTAssertGreaterThanOrEqual(row.frame.width, 260, "the token row keeps its floor next to the QR badge")
+        XCTAssertGreaterThanOrEqual(row.frame.width, 216, "the token row keeps its floor next to the QR badge")
         XCTAssertLessThanOrEqual(row.frame.width, DirectShareCard.tokenRowMaxFloor, "the row never crowds out the QR badge")
         XCTAssertGreaterThanOrEqual(card.tokenPill.frame.width, 88, "the token pill keeps room for the code")
-        XCTAssertGreaterThanOrEqual(card.codePill.frame.width, 136, "the masked passcode and its countdown keep room")
+        XCTAssertGreaterThanOrEqual(card.codePill.frame.width, DirectShareCard.codePillMinWidth, "the caption and the countdown keep room")
         XCTAssertLessThanOrEqual(card.tokenPill.frame.width, 232)
 
-        let maskWidths = labelWidths(in: card.view) { $0 == "······" }
-        XCTAssertTrue(maskWidths.allSatisfy { $0 > 30 }, "the mask is visible, not squeezed to a sliver")
+        XCTAssertTrue(labelWidths(in: card.codePill) { $0.contains("\u{00b7}") }.isEmpty, "no masked glyphs are laid out inside the pill")
         let timerWidths = labelWidths(in: card.view) { $0.range(of: "^↻ \\d{2}s$", options: .regularExpression) != nil }
         XCTAssertFalse(timerWidths.isEmpty)
         XCTAssertTrue(timerWidths.allSatisfy { $0 > 20 }, "the countdown stays readable")
@@ -248,7 +247,51 @@ final class DirectShareCardTokenTests: XCTestCase {
 
         XCTAssertGreaterThanOrEqual(card.tokenPill.frame.width, 88)
         XCTAssertLessThanOrEqual(card.tokenPill.frame.width, 232)
-        XCTAssertGreaterThanOrEqual(card.codePill.frame.width, 136, "a long token must not steal the passcode pill")
+        XCTAssertGreaterThanOrEqual(card.codePill.frame.width, DirectShareCard.codePillMinWidth, "a long token must not steal the passcode pill")
+    }
+
+    func testTwoStepSwitchDoesNotMoveTheControls() throws {
+        let previousCode = AppLanguage.shared.overrideCode
+        AppLanguage.shared.overrideCode = "zh-Hans"
+        defer { AppLanguage.shared.overrideCode = previousCode }
+        let lang = AppLanguage.shared
+        let lan = DirectNetworkInterface(name: "en0", address: "192.168.60.35", label: "LAN · 192.168.60.35")
+        let (card, window) = makeWindowedCard()
+        card.update(state: makeState(token: "A3K9M7", pinned: true, totp: false, interfaces: [lan]), lang: lang)
+        window.layoutIfNeeded()
+        let row = try XCTUnwrap(card.tokenPill.superview)
+        let closedRow = row.frame
+        let closedPill = card.tokenPill.frame
+        let closedHeight = card.view.frame.height
+        let closedQR = qrFrame(in: card.view)
+
+        card.update(
+            state: makeState(token: "A3K9M7", pinned: true, totp: true, code: "123456", secondsLeft: 14, interfaces: [lan]),
+            lang: lang
+        )
+        window.layoutIfNeeded()
+
+        XCTAssertFalse(card.codePill.isHidden, "the code pill appears once two-step verification is on")
+        XCTAssertEqual(row.frame.width, closedRow.width, accuracy: 0.5, "the token row keeps its width")
+        XCTAssertEqual(card.tokenPill.frame.origin.x, closedPill.origin.x, accuracy: 0.5, "the token pill does not slide")
+        XCTAssertEqual(card.tokenPill.frame.width, closedPill.width, accuracy: 0.5, "the token pill keeps its size")
+        XCTAssertEqual(card.view.frame.height, closedHeight, accuracy: 0.5, "the card does not grow when 2FA is switched")
+        XCTAssertEqual(qrFrame(in: card.view), closedQR, "the QR badge keeps its plate, so nothing shifts")
+    }
+
+    /// The QR plate is the only square the card lays out at badge size, so that is how the test finds it.
+    private func qrFrame(in view: NSView) -> NSRect {
+        var found: NSRect?
+        func walk(_ host: NSView) {
+            for subview in host.subviews {
+                let frame = subview.frame.integral
+                if found == nil, frame.width >= 80, abs(frame.width - frame.height) < 0.5 { found = frame }
+                walk(subview)
+            }
+        }
+        walk(view)
+        XCTAssertNotEqual(found, .zero, "the test window needs the QR plate")
+        return found ?? .zero
     }
 
     func testPinnedTokenDisablesRotateAndKeepsLabeledPinButton() throws {
