@@ -217,7 +217,7 @@ int main() {
 
     // 6. Configurable network layout: ports, control plane, tailscale CLI override
     {
-        CHECK(DirectConfig::kDefaultPort == 8443);
+        CHECK(DirectConfig::kDefaultPort == 8444);
         CHECK(kNetDefaultHttpsPort == 7443);
         CHECK(kNetDefaultLocalPort == 17581);
         CHECK(isValidNetPort(1024) && isValidNetPort(65535));
@@ -231,7 +231,7 @@ int main() {
         CHECK(!isValidDirectPort(28080, 8443, 28080, 0));
         CHECK(!isValidDirectPort(29090, 8443, 28080, 29090));
         CHECK(!isValidDirectPort(7443));
-        CHECK(isValidDirectPort(8443));
+        CHECK(isValidDirectPort(DirectConfig::kDefaultPort));
 
         std::string requirement;
         directPortRequirement(8443, 28080, 0, requirement);

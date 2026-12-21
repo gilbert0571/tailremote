@@ -96,7 +96,7 @@ static void print_help(void) {
         "  --render-preview <out.png>  Render headless 2x HiDPI PNG screenshot and exit\n"
         "  --scale <1..4>              Scale factor for --render-preview (default: 2)\n\n"
         "Options for 'direct':\n"
-        "  --port <N>                  Direct Network listen port (default: 8443)\n\n"
+        "  --port <N>                  Direct Network listen port (default: 8444)\n\n"
         "Defaults for 'up'/'panel' come from settings.json (see 'tailremote network').\n"
         "Options for 'up':\n"
         "  --port <N>                  Local HTTP listen port (default: 7442)\n"

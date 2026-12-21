@@ -31,7 +31,7 @@ final class NetworkSettingsTests: XCTestCase {
     func testDefaultsMatchDocumentedPorts() {
         XCTAssertEqual(NetworkSettings.defaultHTTPSPort, 7443)
         XCTAssertEqual(NetworkSettings.defaultLocalPort, 17581)
-        XCTAssertEqual(DirectNetworkConfig.defaultPort, 8443)
+        XCTAssertEqual(DirectNetworkConfig.defaultPort, 8444)
         let settings = NetworkSettings()
         XCTAssertEqual(settings.httpsPort, 7443)
         XCTAssertEqual(settings.localPort, 17581)

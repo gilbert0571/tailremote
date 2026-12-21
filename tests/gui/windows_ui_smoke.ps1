@@ -428,7 +428,7 @@ public sealed class MockHostServer : IDisposable {
     public MockHostServer() {
         LaunchAtLogin = false;
         DirectEnabled = false;
-        DirectPort = 8443;
+        DirectPort = 8444;
         DirectToken = "A3K9M7";
         DirectTokenPinned = false;
         Online = true;

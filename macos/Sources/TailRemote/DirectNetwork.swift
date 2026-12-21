@@ -3,7 +3,7 @@ import Foundation
 import Security
 
 struct DirectNetworkConfig: Equatable, Sendable {
-    static let defaultPort: UInt16 = 8443
+    static let defaultPort: UInt16 = 8444
 
     var enabled: Bool = false
     var port: UInt16 = defaultPort

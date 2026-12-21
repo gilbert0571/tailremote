@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-#define TR_DIRECT_DEFAULT_PORT 8443
+#define TR_DIRECT_DEFAULT_PORT 8444
 #define TR_LOCAL_KEY_HEADER "X-TailRemote-Local"
 #define TR_LOCAL_KEY_BYTES 32
 #define TR_LOCAL_KEY_HEX_LEN (TR_LOCAL_KEY_BYTES * 2)
@@ -58,7 +58,7 @@ bool tr_settings_is_valid_direct_port(int port, uint16_t host_port,
 bool tr_settings_parse_direct_port_jv(const tr_jv_t *v, uint16_t host_port,
                                       const tr_network_settings_t *net, uint16_t *port_out);
 /* Human-readable port rule for error messages, e.g.
-   "Port must be between 1024 and 65535 (excluding 7443, 7442 and 8443)." */
+   "Port must be between 1024 and 65535 (excluding 7443, 7442 and 8444)." */
 void tr_settings_direct_port_requirement(uint16_t host_port,
                                          const tr_network_settings_t *net,
                                          char *out, size_t cap);

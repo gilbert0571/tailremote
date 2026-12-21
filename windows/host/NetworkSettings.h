@@ -58,7 +58,7 @@ NetworkConfig effectiveNetworkConfig();
 std::wstring effectiveCliPathWide();
 
 // Human-readable Direct Network port rule, e.g.
-// "Direct port must be between 1024 and 65535 (excluding 7443, 17581 and 8443)."
+// "Direct port must be between 1024 and 65535 (excluding 7443, 17581 and 8444)."
 void directPortRequirement(uint16_t httpsPort, uint16_t localPort, uint16_t hostPort,
                            std::string& out);
 

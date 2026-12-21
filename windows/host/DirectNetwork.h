@@ -10,7 +10,7 @@
 namespace tv {
 
 struct DirectConfig {
-    static constexpr uint16_t kDefaultPort = 8443;
+    static constexpr uint16_t kDefaultPort = 8444;
     bool enabled = false;
     bool tokenPinned = false;
     uint16_t port = kDefaultPort;
