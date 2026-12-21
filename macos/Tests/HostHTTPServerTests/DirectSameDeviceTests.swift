@@ -70,7 +70,7 @@ final class DirectSameDeviceTests: XCTestCase {
     func testHostControllerStatusAndOfferSameDeviceRules() async throws {
         let host = HostController()
         let token = "A3K9M7"
-        host.directConfig = DirectNetworkConfig(enabled: true, port: 7444, token: token)
+        host.directConfig = DirectNetworkConfig(enabled: true, port: 7444, token: token, totpEnabled: false)
         host.access = TSAccess(url: URL(string: "https://mac.ts.net:7443")!, addresses: ["100.64.0.10"], peers: [])
 
         // Direct requests from loopback/local forwarders or LAN IPs must not be treated as sameDevice.
@@ -166,7 +166,7 @@ final class DirectSameDeviceTests: XCTestCase {
         let token = "A3K9M7"
         let host = await MainActor.run { () -> HostController in
             let controller = HostController()
-            controller.directConfig = DirectNetworkConfig(enabled: true, port: directPort, token: token)
+            controller.directConfig = DirectNetworkConfig(enabled: true, port: directPort, token: token, totpEnabled: false)
             return controller
         }
 
@@ -182,7 +182,7 @@ final class DirectSameDeviceTests: XCTestCase {
         try await srv.waitUntilListening()
         let boundPort = await srv.listeningPort
         let localPort = try XCTUnwrap(boundPort)
-        try await srv.configureDirect(DirectNetworkConfig(enabled: true, port: directPort, token: token))
+        try await srv.configureDirect(DirectNetworkConfig(enabled: true, port: directPort, token: token, totpEnabled: false))
 
         // Exercise directPort over loopback TCP with both direct and forwarded Host/Origin authorities.
         for forwardedHost in ["127.0.0.1:\(directPort)", "127.0.0.1:19999"] {
@@ -253,7 +253,7 @@ final class DirectSameDeviceTests: XCTestCase {
     func testSameDeviceCoexistenceAndCrossDeviceTakeover() async throws {
         let host = HostController()
         let token = "A3K9M7"
-        host.directConfig = DirectNetworkConfig(enabled: true, port: 7444, token: token)
+        host.directConfig = DirectNetworkConfig(enabled: true, port: 7444, token: token, totpEnabled: false)
         defer { host.media.endDirectViewers() }
 
         guard let displayID = host.displays.list().first?["id"] as? String else {

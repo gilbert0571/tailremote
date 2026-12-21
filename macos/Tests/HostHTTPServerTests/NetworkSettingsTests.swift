@@ -51,7 +51,7 @@ final class NetworkSettingsTests: XCTestCase {
         let loaded = NetworkSettingsStore.load(from: settingsFile)
         XCTAssertEqual(loaded, settings)
         // The direct network section must survive a network write.
-        try SettingsStore.saveDirectNetwork(DirectNetworkConfig(enabled: true, port: 9000, token: "ROOMCODE"), to: settingsFile)
+        try SettingsStore.saveDirectNetwork(DirectNetworkConfig(enabled: true, port: 9000, token: "ROOMCODE", totpEnabled: false), to: settingsFile)
         XCTAssertEqual(SettingsStore.loadDirectNetwork(from: settingsFile).port, 9000)
         XCTAssertEqual(NetworkSettingsStore.load(from: settingsFile).httpsPort, 8443)
     }

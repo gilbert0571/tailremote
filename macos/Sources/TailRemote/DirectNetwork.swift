@@ -11,6 +11,9 @@ struct DirectNetworkConfig: Equatable, Sendable {
     /// When true the access token is fixed: it survives Direct Network on/off toggles
     /// and is never replaced by an automatic or requested rotation.
     var tokenPinned: Bool = false
+    /// When true (the default) viewers sign in with a rolling 6-digit TOTP code derived from the
+    /// access token. The token then acts as the seed only and is never a usable passcode itself.
+    var totpEnabled: Bool = true
 
     var dictionary: [String: Any] {
         [
@@ -18,6 +21,7 @@ struct DirectNetworkConfig: Equatable, Sendable {
             "port": Int(port),
             "token": token,
             "tokenPinned": tokenPinned,
+            "totpEnabled": totpEnabled,
         ]
     }
 
@@ -25,12 +29,14 @@ struct DirectNetworkConfig: Equatable, Sendable {
         enabled: Bool = false,
         port: UInt16 = defaultPort,
         token: String = "",
-        tokenPinned: Bool = false
+        tokenPinned: Bool = false,
+        totpEnabled: Bool = true
     ) {
         self.enabled = enabled
         self.port = port
         self.token = token
         self.tokenPinned = tokenPinned
+        self.totpEnabled = totpEnabled
     }
 
     init?(dictionary dict: [String: Any]) {
@@ -41,6 +47,8 @@ struct DirectNetworkConfig: Equatable, Sendable {
         self.port = UInt16(port)
         self.token = token
         self.tokenPinned = JSONObject.bool(dict, "tokenPinned") ?? false
+        // Older settings files have no key; TOTP stays on so an upgrade never weakens sign-in.
+        self.totpEnabled = JSONObject.bool(dict, "totpEnabled") ?? true
     }
 
     private static let crockfordAlphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ".utf8)
@@ -136,6 +144,25 @@ struct DirectNetworkConfig: Equatable, Sendable {
     }
 
     static let manualTokenRequirement = "Access token must be 6-32 letters or digits (a 6-character token cannot contain O, I, or L)."
+
+    // MARK: TOTP passcodes
+
+    static let totpCodeLength = 6
+
+    /// Digits a viewer typed for 2FA, with spaces/hyphens dropped; nil for anything but 6 digits.
+    static func normalizeTOTPInput(_ candidate: String) -> String? {
+        var digits = ""
+        for raw in candidate.utf8 {
+            if raw == 0x20 || raw == 0x09 || raw == 0x0A || raw == 0x0D || raw == 0x2D { continue }
+            guard raw >= 0x30 && raw <= 0x39 else { return nil }
+            digits.unicodeScalars.append(UnicodeScalar(raw))
+        }
+        return digits.count == totpCodeLength ? digits : nil
+    }
+
+    static func isValidTOTPInput(_ candidate: String) -> Bool {
+        normalizeTOTPInput(candidate) != nil
+    }
 
     static func constantTimeEqual(_ a: String, _ b: String) -> Bool {
         let lhs = Array(a.utf8)
@@ -300,6 +327,20 @@ enum DirectNetwork {
 
     static func baseURL(ip: String, port: UInt16) -> String {
         "http://\(ip):\(port)"
+    }
+
+    /// Address handed to viewers. With TOTP on the seed token must never appear in the link,
+    /// so the shared address is the bare origin and the passcode is a rolling 6-digit code.
+    static func accessURL(ip: String, port: UInt16, token: String, totpEnabled: Bool) -> String {
+        totpEnabled ? baseURL(ip: ip, port: port) : shareURL(ip: ip, port: port, token: token)
+    }
+
+    /// QR payload for the share card: TOTP enrollment code when 2FA is on, one-click link otherwise.
+    static func accessQRURL(ip: String, port: UInt16, token: String, totpEnabled: Bool) -> String? {
+        if totpEnabled {
+            return TOTP.otpauthURL(token: token)
+        }
+        return qrURL(ip: ip, port: port, token: token)
     }
 
     static func isLinkLocalIPv4(_ ip: String) -> Bool {

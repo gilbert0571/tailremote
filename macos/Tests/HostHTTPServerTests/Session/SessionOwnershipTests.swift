@@ -64,7 +64,7 @@ final class SessionOwnershipTests: XCTestCase {
     func testRemotePeerCannotAccessOrDeleteAnotherPeersSession() async throws {
         let host = HostController()
         let token = "A3K9M7"
-        host.directConfig = DirectNetworkConfig(enabled: true, port: 7444, token: token)
+        host.directConfig = DirectNetworkConfig(enabled: true, port: 7444, token: token, totpEnabled: false)
         defer { host.media.endDirectViewers() }
 
         guard let displayID = host.displays.list().first?["id"] as? String else {
@@ -161,7 +161,7 @@ final class SessionOwnershipTests: XCTestCase {
     func testSameDeviceMultiWindowAndLocalManagementRemainAllowed() async throws {
         let host = HostController()
         let token = "A3K9M7"
-        host.directConfig = DirectNetworkConfig(enabled: true, port: 7444, token: token)
+        host.directConfig = DirectNetworkConfig(enabled: true, port: 7444, token: token, totpEnabled: false)
         defer { host.media.endDirectViewers() }
 
         guard let displayID = host.displays.list().first?["id"] as? String else {

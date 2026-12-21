@@ -37,7 +37,7 @@ final class DirectTokenPolicyTests: XCTestCase {
     // MARK: - Pinned token persistence
 
     func testTokenPinnedRoundTripsThroughSettings() throws {
-        let pinned = DirectNetworkConfig(enabled: true, port: 8444, token: "MYROOM24", tokenPinned: true)
+        let pinned = DirectNetworkConfig(enabled: true, port: 8444, token: "MYROOM24", tokenPinned: true, totpEnabled: false)
         try SettingsStore.saveDirectNetwork(pinned, to: settingsFile)
         let loaded = SettingsStore.loadDirectNetwork(from: settingsFile)
         XCTAssertEqual(loaded.token, "MYROOM24")
@@ -157,7 +157,7 @@ final class DirectTokenPolicyTests: XCTestCase {
 
         // Without a fixed token, enabling Direct Network keeps generating one on demand.
         let fresh = HostController()
-        fresh.directConfig = DirectNetworkConfig(enabled: false, port: 8444, token: "")
+        fresh.directConfig = DirectNetworkConfig(enabled: false, port: 8444, token: "", totpEnabled: false)
         let enabled = try config(await update(fresh, enabled: true))
         XCTAssertFalse(enabled.token.isEmpty)
         XCTAssertEqual(enabled.tokenPinned, false)

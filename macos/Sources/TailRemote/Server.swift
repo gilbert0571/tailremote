@@ -345,7 +345,9 @@ actor HostHTTPServer {
         let peerIP = request.clientIP
 
         // Short QR/link bootstrap: GET /T/<token> or /t/<token> sets HttpOnly cookie and redirects to /.
-        if request.method == "GET",
+        // With TOTP on this is refused outright: the seed token must never appear in a URL.
+        if !directConfig.totpEnabled,
+           request.method == "GET",
            (request.path.hasPrefix("/T/") || request.path.hasPrefix("/t/")) {
             let pathToken = String(request.path.dropFirst(3))
             if !pathToken.isEmpty && !pathToken.contains("/") {
@@ -381,7 +383,8 @@ actor HostHTTPServer {
         }
 
         // One-click QR / link bootstrap: GET /?token=<secret> sets HttpOnly cookie and strips token from URL.
-        if request.method == "GET" && !request.path.hasPrefix("/api/"),
+        if !directConfig.totpEnabled,
+           request.method == "GET" && !request.path.hasPrefix("/api/"),
            let queryToken = request.query["token"], !queryToken.isEmpty {
             if let retryAfter = rateLimitRetryAfter(peerIP) {
                 return rateLimitedResponse(retryAfter: retryAfter)
@@ -528,6 +531,9 @@ actor HostHTTPServer {
         guard let dict = try? JSONObject.decode(body), let token = dict["token"] as? String else {
             return .error("Enter the passcode to connect.", status: 400, authRequired: true)
         }
+        if directConfig.totpEnabled {
+            return completeTOTPAuth(candidate: token, peerIP: peerIP)
+        }
         if let retryAfter = rateLimitRetryAfter(peerIP) {
             return rateLimitedResponse(retryAfter: retryAfter)
         }
@@ -544,6 +550,34 @@ actor HostHTTPServer {
         } catch {
             return .error(error.localizedDescription, status: 500)
         }
+    }
+
+    /// Two-factor sign-in: the typed passcode must equal the rolling TOTP code derived from the
+    /// seed token. The seed itself is never accepted, and the session cookie keeps using the seed
+    /// so a code rollover cannot disconnect a viewer that is already watching.
+    @inline(never)
+    private func completeTOTPAuth(candidate: String, peerIP: String) -> HostResponse {
+        guard DirectNetworkConfig.isValidTOTPInput(candidate) else {
+            recordAuthFailure(peerIP)
+            return .error("Enter the 6-digit code.", status: 400, authRequired: true)
+        }
+        guard TOTP.matches(candidate, token: directConfig.token) else {
+            recordAuthFailure(peerIP)
+            if let retryAfter = rateLimitRetryAfter(peerIP) {
+                return rateLimitedResponse(retryAfter: retryAfter)
+            }
+            return .error("Incorrect passcode.", status: 401, authRequired: true)
+        }
+        clearAuthFailures(peerIP)
+        return HostResponse(
+            status: 200,
+            headers: [
+                "content-type": "application/json; charset=utf-8",
+                "cache-control": "no-store",
+                "Set-Cookie": makeDirectCookie(token: directConfig.token)
+            ],
+            body: Data("{\"ok\":true}".utf8)
+        )
     }
 
     private func extractDirectCookie(_ request: HTTPRequest) -> String? {

@@ -29,6 +29,9 @@ struct HubState: Equatable {
     let directPort: UInt16
     let directToken: String
     let directTokenPinned: Bool
+    let directTOTPEnabled: Bool
+    let directTOTPCode: String
+    let directTOTPSecondsLeft: Int
     let directInterfaces: [DirectNetworkInterface]
     let selectedDirectAddress: String
     let directError: String?
@@ -42,7 +45,16 @@ struct HubState: Equatable {
         let ip = directInterfaces.first(where: { $0.address == selectedDirectAddress })?.address
             ?? directInterfaces.first?.address
         guard let ip else { return nil }
-        return DirectNetwork.shareURL(ip: ip, port: directPort, token: directToken)
+        return DirectNetwork.accessURL(ip: ip, port: directPort, token: directToken, totpEnabled: directTOTPEnabled)
+    }
+
+    /// Bare origin of the selected address, without any token in it.
+    var directAddressURL: String? {
+        guard directEnabled else { return nil }
+        let ip = directInterfaces.first(where: { $0.address == selectedDirectAddress })?.address
+            ?? directInterfaces.first?.address
+        guard let ip else { return nil }
+        return DirectNetwork.baseURL(ip: ip, port: directPort)
     }
 
     var directQRURL: String? {
@@ -50,7 +62,7 @@ struct HubState: Equatable {
         let ip = directInterfaces.first(where: { $0.address == selectedDirectAddress })?.address
             ?? directInterfaces.first?.address
         guard let ip else { return nil }
-        return DirectNetwork.qrURL(ip: ip, port: directPort, token: directToken)
+        return DirectNetwork.accessQRURL(ip: ip, port: directPort, token: directToken, totpEnabled: directTOTPEnabled)
     }
 }
 
@@ -157,6 +169,17 @@ final class HubViewModel {
     var directTokenPinned = false {
         didSet { if directTokenPinned != oldValue { notifyChange() } }
     }
+    var directTOTPEnabled = false {
+        didSet { if directTOTPEnabled != oldValue { notifyChange() } }
+    }
+    /// Rolling 2FA code shown in the share card. Stored (not computed) so a code rollover
+    /// notifies the UI on its own.
+    var directTOTPCode = "" {
+        didSet { if directTOTPCode != oldValue { notifyChange() } }
+    }
+    var directTOTPSecondsLeft = TOTP.period {
+        didSet { if directTOTPSecondsLeft != oldValue { notifyChange() } }
+    }
     var directInterfaces: [DirectNetworkInterface] = [] {
         didSet { if directInterfaces != oldValue { notifyChange() } }
     }
@@ -198,7 +221,7 @@ final class HubViewModel {
         let ip = directInterfaces.first(where: { $0.address == selectedDirectAddress })?.address
             ?? directInterfaces.first?.address
         guard let ip else { return nil }
-        return DirectNetwork.shareURL(ip: ip, port: directPort, token: directToken)
+        return DirectNetwork.accessURL(ip: ip, port: directPort, token: directToken, totpEnabled: directTOTPEnabled)
     }
 
     var directQRURL: String? {
@@ -206,7 +229,16 @@ final class HubViewModel {
         let ip = directInterfaces.first(where: { $0.address == selectedDirectAddress })?.address
             ?? directInterfaces.first?.address
         guard let ip else { return nil }
-        return DirectNetwork.qrURL(ip: ip, port: directPort, token: directToken)
+        return DirectNetwork.accessQRURL(ip: ip, port: directPort, token: directToken, totpEnabled: directTOTPEnabled)
+    }
+
+    /// Bare origin of the selected address, used by the "copy address" button.
+    var directAddressURL: String? {
+        guard directEnabled else { return nil }
+        let ip = directInterfaces.first(where: { $0.address == selectedDirectAddress })?.address
+            ?? directInterfaces.first?.address
+        guard let ip else { return nil }
+        return DirectNetwork.baseURL(ip: ip, port: directPort)
     }
 
     init(
@@ -260,6 +292,9 @@ final class HubViewModel {
             directPort: directPort,
             directToken: directToken,
             directTokenPinned: directTokenPinned,
+            directTOTPEnabled: directTOTPEnabled,
+            directTOTPCode: directTOTPCode,
+            directTOTPSecondsLeft: directTOTPSecondsLeft,
             directInterfaces: directInterfaces,
             selectedDirectAddress: selectedDirectAddress,
             directError: directError,
@@ -307,6 +342,9 @@ final class HubViewModel {
             directPort = host.directConfig.port
             directToken = host.directConfig.token
             directTokenPinned = host.directConfig.tokenPinned
+            directTOTPEnabled = host.directConfig.totpEnabled
+            directTOTPCode = TOTP.currentCode(token: host.directConfig.token) ?? ""
+            directTOTPSecondsLeft = TOTP.secondsRemaining()
             directError = host.directError
             let ifaces = DirectNetwork.interfaces()
             directInterfaces = ifaces
@@ -462,6 +500,8 @@ final class HubViewModel {
                     self.directPort = self.host.directConfig.port
                     self.directToken = self.host.directConfig.token
                     self.directTokenPinned = self.host.directConfig.tokenPinned
+                    self.directTOTPEnabled = self.host.directConfig.totpEnabled
+                    self.directTOTPCode = TOTP.currentCode(token: self.host.directConfig.token) ?? ""
                     self.directError = self.host.directError
                 }
             case .failure(let error):
@@ -516,10 +556,50 @@ final class HubViewModel {
         }
     }
 
+    /// Turns 2FA on/off for Direct Network. The access token becomes the TOTP seed when on.
+    func setDirectTOTPEnabled(_ enabled: Bool) {
+        host.updateDirect(totp: enabled) { [weak self] result in
+            if case .failure(let error) = result {
+                NSLog("TailRemote Direct Network: %@", error.localizedDescription)
+            }
+            self?.refreshLocal()
+        }
+    }
+
     func copyDirectURL() {
         guard let directShareURL else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(directShareURL, forType: .string)
+        directCopied = true
+        directCopyResetWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.directCopied = false
+        }
+        directCopyResetWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
+    }
+
+    /// With 2FA on, "copy link" hands over the rolling passcode instead of a token-carrying URL.
+    func copyDirectCode() {
+        guard directTOTPEnabled, !directTOTPCode.isEmpty else {
+            copyDirectURL()
+            return
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(directTOTPCode, forType: .string)
+        directCopied = true
+        directCopyResetWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.directCopied = false
+        }
+        directCopyResetWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
+    }
+
+    func copyDirectAddress() {
+        guard let directAddressURL else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(directAddressURL, forType: .string)
         directCopied = true
         directCopyResetWork?.cancel()
         let work = DispatchWorkItem { [weak self] in

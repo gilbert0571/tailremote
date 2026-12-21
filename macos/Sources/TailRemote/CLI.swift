@@ -76,6 +76,8 @@ enum TailRemoteCLI {
           tailremote direct set-token <CODE> Use your own Direct Network access token (fixes it)
           tailremote direct pin-token        Keep the current access token across on/off
           tailremote direct unpin-token      Release the fixed access token
+          tailremote direct totp on|off        Rolling 6-digit 2FA passcodes (on by default)
+          tailremote direct code             Print the current Direct Network 2FA passcode
           tailremote network show            Show Tailscale Serve / listener ports and control server
           tailremote network https-port <N>  Tailscale Serve HTTPS port viewers connect to (default 7443)
           tailremote network local-port <N>  Loopback host listener port (default 17581, restart required)
@@ -245,13 +247,20 @@ enum TailRemoteCLI {
     @inline(never)
     private static func runDirect(args: [String]) -> Int32 {
         guard let action = args.first else {
-            return failC("Usage: tailremote direct on [--port N] | off | rotate-token | set-token <CODE> | pin-token | unpin-token")
+            return failC("Usage: tailremote direct on [--port N] | off | rotate-token | set-token <CODE> | pin-token | unpin-token | totp on|off | code")
         }
         var setEnabled: Bool?
         var setPort: Int?
         var rotateToken = false
         var manualToken: String?
         var pinned: Bool?
+        var totp: Bool?
+        if action == "code" {
+            guard args.count == 1 else {
+                return failC("Usage: tailremote direct code")
+            }
+            return printDirectCode()
+        }
         let json: String
         switch action {
         case "on":
@@ -292,6 +301,16 @@ enum TailRemoteCLI {
             }
             pinned = false
             json = "{\"pinned\":false}"
+        case "totp":
+            guard args.count == 2 else {
+                return failC("Usage: tailremote direct totp on | off")
+            }
+            switch args[1] {
+            case "on", "true": totp = true
+            case "off", "false": totp = false
+            default: return fail("Expected `on` or `off` after `tailremote direct totp`.")
+            }
+            json = "{\"totp\":" + (totp == true ? "true" : "false") + "}"
         default:
             return fail("Unknown direct subcommand: " + action)
         }
@@ -317,6 +336,7 @@ enum TailRemoteCLI {
                 if pinned, cfg.token.isEmpty { cfg.token = DirectNetworkConfig.generateToken() }
                 cfg.tokenPinned = pinned
             }
+            if let totp { cfg.totpEnabled = totp }
             if rotateToken {
                 guard !cfg.tokenPinned else {
                     return failC("Access token is fixed. Release it with `tailremote direct unpin-token` before generating a new one.")
@@ -332,10 +352,11 @@ enum TailRemoteCLI {
             }
             var urls: [String] = []
             for iface in DirectNetwork.interfaces() {
-                urls.append(DirectNetwork.shareURL(ip: iface.address, port: cfg.port, token: cfg.token))
+                urls.append(DirectNetwork.accessURL(ip: iface.address, port: cfg.port, token: cfg.token, totpEnabled: cfg.totpEnabled))
             }
             let state = cfg.enabled ? "enabled" : "disabled"
-            let tokenNote = cfg.tokenPinned ? " · token fixed" : ""
+            var tokenNote = cfg.tokenPinned ? " · token fixed" : ""
+            tokenNote += cfg.totpEnabled ? " · 2FA codes" : ""
             outKV("Direct:   ", state + " (port " + String(cfg.port) + tokenNote + "; starts on next `tailremote start`)")
             if cfg.enabled, !urls.isEmpty { printSectionC("URLs:", urls) }
             return 0
@@ -348,12 +369,34 @@ enum TailRemoteCLI {
             let enabled = boolVal(obj, "enabled")
             let port = optInt(obj, "port") ?? Int(DirectNetworkConfig.defaultPort)
             let state = enabled ? "enabled" : "disabled"
-            let tokenNote = boolVal(obj, "tokenPinned") ? " · token fixed" : ""
+            var tokenNote = boolVal(obj, "tokenPinned") ? " · token fixed" : ""
+            tokenNote += boolVal(obj, "totpEnabled") ? " · 2FA codes" : ""
             outKV("Direct:   ", state + " (port " + String(port) + tokenNote + ")")
+            if boolVal(obj, "totpEnabled"), let code = rawStr(obj, "totpCode"), !code.isEmpty {
+                outKV("2FA code: ", code + " (seed stays local; viewers use rolling codes)")
+            }
             let urls = strsVal(obj, "urls")
             if enabled, !urls.isEmpty { printSectionC("URLs:", urls) }
             return 0
         }
+    }
+
+    /// Prints the rolling passcode derived from the local Direct Network access token.
+    @inline(never)
+    private static func printDirectCode() -> Int32 {
+        let cfg = SettingsStore.loadDirectNetwork()
+        guard cfg.totpEnabled else {
+            return failC("Direct Network 2FA is off. Turn it back on with `tailremote direct totp on`.")
+        }
+        guard let code = TOTP.currentCode(token: cfg.token) else {
+            return failC("No Direct Network access token yet. Enable Direct Network with `tailremote direct on`.")
+        }
+        outKV("2FA:      ", "on (HMAC-SHA1, 6 digits, every " + String(TOTP.period) + " s)")
+        outKV("Code:     ", code + " (valid for " + String(TOTP.secondsRemaining()) + " s)")
+        if let enroll = TOTP.otpauthURL(token: cfg.token) {
+            printSectionC("Enroll:   ", [enroll])
+        }
+        return 0
     }
 
     // MARK: - Network settings
@@ -613,7 +656,13 @@ enum TailRemoteCLI {
         outKV("URL:      ", url ?? "(unavailable)")
         if directEnabled {
             let fixedNote = boolVal(direct, "tokenPinned") ? ", token fixed" : ""
-            printSection("Direct:   enabled (port " + String(directPort) + fixedNote + ")", directURLs)
+            let totpOn = boolVal(direct, "totpEnabled")
+            let totpNote = totpOn ? ", 2FA codes" : ""
+            printSection("Direct:   enabled (port " + String(directPort) + fixedNote + totpNote + ")", directURLs)
+            if totpOn, let code = rawStr(direct, "totpCode"), !code.isEmpty {
+                let left = optInt(direct, "totpSecondsLeft") ?? TOTP.period
+                outKV("2FA code: ", code + " (valid for " + String(left) + " s)")
+            }
         } else {
             puts("Direct:   disabled")
         }

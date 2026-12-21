@@ -89,10 +89,12 @@ final class HostController {
         port: UInt16?,
         rotateToken: Bool,
         token: String?,
-        pinned: Bool?
+        pinned: Bool?,
+        totp: Bool?
     ) throws -> DirectNetworkConfig {
         var next = directConfig
         if let enabled { next.enabled = enabled }
+        if let totp { next.totpEnabled = totp }
         if let port {
             guard NetworkSettings.isValidPort(port),
                   port != TSAccess.localPort,
@@ -138,6 +140,7 @@ final class HostController {
         rotateToken: Bool = false,
         token: String? = nil,
         pinned: Bool? = nil,
+        totp: Bool? = nil,
         completion: @escaping @MainActor (Result<DirectNetworkConfig, Error>) -> Void
     ) {
         if directUpdating {
@@ -152,6 +155,7 @@ final class HostController {
                     rotateToken: rotateToken,
                     token: token,
                     pinned: pinned,
+                    totp: totp,
                     completion: completion
                 )
             }
@@ -164,6 +168,7 @@ final class HostController {
             rotateToken: rotateToken,
             token: token,
             pinned: pinned,
+            totp: totp,
             completion: completion
         )
     }
@@ -183,6 +188,7 @@ final class HostController {
         rotateToken: Bool,
         token: String?,
         pinned: Bool?,
+        totp: Bool?,
         completion: @escaping @MainActor (Result<DirectNetworkConfig, Error>) -> Void
     ) {
         let next: DirectNetworkConfig
@@ -192,7 +198,8 @@ final class HostController {
                 port: port,
                 rotateToken: rotateToken,
                 token: token,
-                pinned: pinned
+                pinned: pinned,
+                totp: totp
             )
         } catch {
             directError = error.localizedDescription
@@ -244,6 +251,7 @@ final class HostController {
 
     func directStatusPayload(includeToken: Bool) -> [String: Any] {
         let ifaces = DirectNetwork.interfaces()
+        let totpEnabled = directConfig.totpEnabled
         let addresses = ifaces.map { iface -> [String: Any] in
             var row: [String: Any] = [
                 "interface": iface.name,
@@ -252,8 +260,20 @@ final class HostController {
                 "url": DirectNetwork.baseURL(ip: iface.address, port: directConfig.port)
             ]
             if includeToken && !directConfig.token.isEmpty {
-                row["shareUrl"] = DirectNetwork.shareURL(ip: iface.address, port: directConfig.port, token: directConfig.token)
-                row["qrUrl"] = DirectNetwork.qrURL(ip: iface.address, port: directConfig.port, token: directConfig.token)
+                row["shareUrl"] = DirectNetwork.accessURL(
+                    ip: iface.address,
+                    port: directConfig.port,
+                    token: directConfig.token,
+                    totpEnabled: totpEnabled
+                )
+                if let qr = DirectNetwork.accessQRURL(
+                    ip: iface.address,
+                    port: directConfig.port,
+                    token: directConfig.token,
+                    totpEnabled: totpEnabled
+                ) {
+                    row["qrUrl"] = qr
+                }
             }
             return row
         }
@@ -262,12 +282,28 @@ final class HostController {
             "listening": directListening,
             "port": Int(directConfig.port),
             "tokenPinned": directConfig.tokenPinned,
+            "totpEnabled": totpEnabled,
             "addresses": addresses
         ]
         if let directError { payload["error"] = directError }
         if includeToken && !directConfig.token.isEmpty {
-            payload["token"] = directConfig.token
-            payload["urls"] = ifaces.map { DirectNetwork.shareURL(ip: $0.address, port: directConfig.port, token: directConfig.token) }
+            payload["urls"] = ifaces.map {
+                DirectNetwork.accessURL(
+                    ip: $0.address,
+                    port: directConfig.port,
+                    token: directConfig.token,
+                    totpEnabled: totpEnabled
+                )
+            }
+            if totpEnabled {
+                // Local management only: the seed token stays local, viewers get rolling codes.
+                if let code = TOTP.currentCode(token: directConfig.token) {
+                    payload["totpCode"] = code
+                    payload["totpSecondsLeft"] = TOTP.secondsRemaining()
+                }
+            } else {
+                payload["token"] = directConfig.token
+            }
         }
         return payload
     }
@@ -411,6 +447,7 @@ final class HostController {
         let rotateToken: Bool
         let token: String?
         let pinned: Bool?
+        let totp: Bool?
     }
 
     @inline(never)
@@ -421,6 +458,7 @@ final class HostController {
         let rotateToken = try JSONObject.optBool(body, "rotateToken") == true
         let token = try JSONObject.optString(body, "token")
         let pinned = try JSONObject.optBool(body, "pinned")
+        let totp = try JSONObject.optBool(body, "totp")
         var portValue: UInt16?
         if let p = try JSONObject.optInt(body, "port") {
             guard (1024...65535).contains(p) else {
@@ -428,7 +466,14 @@ final class HostController {
             }
             portValue = UInt16(p)
         }
-        return ParsedDirectPost(enabled: enabled, port: portValue, rotateToken: rotateToken, token: token, pinned: pinned)
+        return ParsedDirectPost(
+            enabled: enabled,
+            port: portValue,
+            rotateToken: rotateToken,
+            token: token,
+            pinned: pinned,
+            totp: totp
+        )
     }
 
     // MARK: - Network settings (Tailscale Serve ports, control server, CLI path)
@@ -912,7 +957,8 @@ final class HostController {
                         port: parsed.port,
                         rotateToken: parsed.rotateToken,
                         token: parsed.token,
-                        pinned: parsed.pinned
+                        pinned: parsed.pinned,
+                        totp: parsed.totp
                     ) { cont.resume(with: $0) }
                 }
                 response = directStatusPayload(includeToken: true)

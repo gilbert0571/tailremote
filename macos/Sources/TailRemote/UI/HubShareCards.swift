@@ -150,21 +150,37 @@ private struct QRCodeBadge {
     private let qrView = QRCodeImage.makeCrispView()
     private var currentURL: String?
 
+    private var sideWidth: NSLayoutConstraint?
+    private var sideHeight: NSLayoutConstraint?
+
     init() {
-        view.pinSize(width: Self.badgeSize, height: Self.badgeSize)
+        let width = view.widthAnchor.constraint(equalToConstant: Self.badgeSize)
+        let height = view.heightAnchor.constraint(equalToConstant: Self.badgeSize)
+        sideWidth = width
+        sideHeight = height
+        NSLayoutConstraint.activate([width, height])
         view.layer?.cornerRadius = 8
         view.layer?.cornerCurve = .continuous
         view.addSubview(qrView)
         qrView.pinCenter(in: view)
-        let qrWidth = qrView.widthAnchor.constraint(equalToConstant: Self.badgeSize)
-        let qrHeight = qrView.heightAnchor.constraint(equalToConstant: Self.badgeSize)
+        // Relative to the badge so setPreferredSize keeps the quiet-zone inset in dark mode.
+        let qrWidth = qrView.widthAnchor.constraint(equalTo: view.widthAnchor, multiplier: 1)
+        let qrHeight = qrView.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 1)
         NSLayoutConstraint.activate([qrWidth, qrHeight])
         view.onAppearance = { container, dark in
             container.layer?.backgroundColor = dark ? NSColor.white.cgColor : nil
-            let size: CGFloat = dark ? (Self.badgeSize - 8) : Self.badgeSize
-            qrWidth.constant = size
-            qrHeight.constant = size
+            // Inset the matrix by 4 pt on each side in dark mode so the white plate has a border.
+            qrWidth.constant = dark ? -8 : 0
+            qrHeight.constant = dark ? -8 : 0
         }
+    }
+
+    /// A `otpauth://` enrollment payload is far longer than a one-click link, so its QR matrix is
+    /// denser and needs a bigger badge to stay scannable.
+    mutating func setPreferredSize(_ size: CGFloat) {
+        guard let sideWidth, let sideHeight, sideWidth.constant != size else { return }
+        sideWidth.constant = size
+        sideHeight.constant = size
     }
 
     mutating func update(url: String?) {
@@ -193,6 +209,25 @@ private func configureShareCopyButton(_ button: ModernButton, copied: Bool, lang
     button.configure(
         title: copied ? lang.t("share.copied") : lang.t("share.copyLink"),
         leadingSymbol: copied ? "checkmark" : "link"
+    )
+}
+
+@MainActor
+private func configureCopyButton(
+    _ button: ModernButton,
+    copied: Bool,
+    lang: AppLanguage,
+    title: String,
+    leadingSymbol: String
+) {
+    button.variant = copied ? .success : .primary
+    button.setStableWidth(
+        forTitles: [title, lang.t("share.copied")],
+        leadingSymbols: [leadingSymbol, "checkmark"]
+    )
+    button.configure(
+        title: copied ? lang.t("share.copied") : title,
+        leadingSymbol: copied ? "checkmark" : leadingSymbol
     )
 }
 
@@ -515,6 +550,9 @@ final class DirectShareCard: NSObject {
     var onCopyLink: (() -> Void)?
     var onRotateToken: (() -> Void)?
     var onSetTokenPinned: ((Bool) -> Void)?
+    var onSetTOTPEnabled: ((Bool) -> Void)?
+    var onCopyCode: (() -> Void)?
+    var onCopyAddress: (() -> Void)?
     var onSetToken: ((String, @escaping @MainActor (String?) -> Void) -> Void)?
     var onSetPort: ((UInt16, @escaping @MainActor (String?) -> Void) -> Void)?
     var onCopyErrorForAI: (() -> Void)? {
@@ -547,6 +585,13 @@ final class DirectShareCard: NSObject {
     private let copyButton = ModernButton(variant: .primary, compact: false)
     private let pinButton = ModernButton(variant: .secondary, compact: false, leadingSymbol: "pin")
     private let rotateButton = ModernButton(variant: .icon, compact: false, leadingSymbol: "arrow.clockwise")
+    private let addressButton = ModernButton(variant: .secondary, compact: false, leadingSymbol: "link")
+    private let codePill = HubActionControl()
+    private let codeCaptionLabel = HubTheme.makeLabel("", size: 11, weight: .medium, color: .secondaryLabelColor)
+    private let codeValueLabel = HubTheme.makeLabel("", size: 15, weight: .semibold, monospaced: true)
+    private let codeTimerLabel = HubTheme.makeLabel("", size: 11, weight: .medium, monospaced: true, color: .secondaryLabelColor)
+    private let totpCaptionLabel = HubTheme.makeLabel("", size: 12.5, color: .secondaryLabelColor)
+    private let totpSwitch = NSSwitch()
     private let aiCopyButton = ModernButton(variant: .secondary, compact: true, title: AppLanguage.shared.t("ai.copy"))
     private let aiRow = HubTheme.makeStack(orientation: .horizontal, alignment: .centerY, spacing: 8)
     private var qrBadge = QRCodeBadge()
@@ -556,6 +601,7 @@ final class DirectShareCard: NSObject {
     private var currentPort: UInt16 = DirectNetworkConfig.defaultPort
     private var currentToken: String = ""
     private var currentTokenPinned = false
+    private var currentTOTPEnabled = true
     private var portPopover: NSPopover?
     private var tokenPopover: NSPopover?
 
@@ -656,8 +702,49 @@ final class DirectShareCard: NSObject {
             spacing: 8
         )
         let buttonRow = HubTheme.makeStack([copyButton, pinButton], orientation: .horizontal, alignment: .centerY, spacing: 8)
+
+        codePill.wantsLayer = true
+        codePill.translatesAutoresizingMaskIntoConstraints = false
+        codePill.isPill = true
+        codePill.tracksHover = true
+        codePill.customAccessibilityLabel = AppLanguage.shared.t("direct.codeTitle")
+        codeCaptionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        codeValueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        codeTimerLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let codeStack = HubTheme.makeStack(
+            [codeCaptionLabel, codeValueLabel, codeTimerLabel],
+            orientation: .horizontal,
+            alignment: .centerY,
+            spacing: 8
+        )
+        codePill.addSubview(codeStack)
+        codeStack.pinEdges(to: codePill, horizontal: 9, vertical: 5)
+        codePill.hoverLabel = codeValueLabel
+        codePill.hoverFill = (.labelColor, 0.06, 0.11)
+        codePill.onClick = { [weak self] in self?.onCopyCode?() }
+        addressButton.onClick = { [weak self] in self?.onCopyAddress?() }
+
+        let codeRow = HubTheme.makeStack(
+            [codePill, addressButton, HubTheme.makeSpacer(minWidth: 8, priority: .init(1))],
+            orientation: .horizontal,
+            alignment: .centerY,
+            spacing: 8
+        )
+
+        totpSwitch.controlSize = .small
+        totpSwitch.translatesAutoresizingMaskIntoConstraints = false
+        totpSwitch.target = self
+        totpSwitch.action = #selector(totpSwitchToggled(_:))
+        totpCaptionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let totpRow = HubTheme.makeStack(
+            [totpCaptionLabel, HubTheme.makeSpacer(minWidth: 8, priority: .init(1)), totpSwitch],
+            orientation: .horizontal,
+            alignment: .centerY,
+            spacing: 8
+        )
+
         let leftControls = HubTheme.makeStack(
-            [noInterfaceLabel, interfacePicker, tokenRow, buttonRow],
+            [noInterfaceLabel, interfacePicker, codeRow, tokenRow, buttonRow, totpRow],
             orientation: .vertical,
             alignment: .width,
             spacing: 12
@@ -728,8 +815,35 @@ final class DirectShareCard: NSObject {
         }
 
         let shareURL = state.directShareURL
-        configureShareCopyButton(copyButton, copied: state.directCopied, lang: lang)
-        copyButton.isEnabled = (shareURL != nil)
+        let totpOn = state.directTOTPEnabled
+        currentTOTPEnabled = totpOn
+
+        totpCaptionLabel.stringValue = lang.t("direct.totpTitle")
+        totpSwitch.state = totpOn ? .on : .off
+        let totpHelp = lang.t("direct.totpHelp")
+        totpSwitch.toolTip = totpHelp
+        totpSwitch.setAccessibilityLabel(totpHelp)
+
+        codePill.isHidden = !totpOn
+        addressButton.isHidden = !totpOn
+        if totpOn {
+            let code = state.directTOTPCode
+            codeCaptionLabel.stringValue = lang.t("direct.codeTitle")
+            codeValueLabel.stringValue = code.isEmpty ? "······" : code
+            codeTimerLabel.stringValue = "\u{21BB} \(state.directTOTPSecondsLeft)s"
+            let codeHelp = lang.t("direct.codeHelp", ["period": String(TOTP.period)])
+            codePill.toolTip = codeHelp
+            codePill.customAccessibilityLabel = codeHelp
+            codePill.customAccessibilityValue = code
+            configureCopyButton(copyButton, copied: state.directCopied, lang: lang, title: lang.t("direct.copyCode"), leadingSymbol: "number")
+            copyButton.isEnabled = !code.isEmpty
+            addressButton.configure(title: lang.t("direct.copyAddress"), leadingSymbol: "link")
+            addressButton.toolTip = shareURL ?? lang.t("direct.copyAddress")
+            qrBadge.view.toolTip = lang.t("direct.scanHelp")
+        } else {
+            configureShareCopyButton(copyButton, copied: state.directCopied, lang: lang)
+            copyButton.isEnabled = (shareURL != nil)
+        }
 
         let tokenText = state.directToken.isEmpty ? lang.t("direct.tokenNone") : state.directToken
         tokenCaptionLabel.stringValue = lang.t("direct.tokenTitle")
@@ -754,11 +868,16 @@ final class DirectShareCard: NSObject {
         rotateButton.toolTip = rotateHelp
         rotateButton.customAccessibilityLabel = rotateHelp
         rotateButton.isEnabled = !state.directTokenPinned
+        qrBadge.setPreferredSize(totpOn ? 128 : QRCodeBadge.badgeSize)
         qrBadge.update(url: state.directQRURL)
     }
 
     @objc private func switchToggled(_ sender: NSSwitch) {
         onToggleEnabled?(sender.state == .on)
+    }
+
+    @objc private func totpSwitchToggled(_ sender: NSSwitch) {
+        onSetTOTPEnabled?(sender.state == .on)
     }
 
     private func showInterfaceMenu() {

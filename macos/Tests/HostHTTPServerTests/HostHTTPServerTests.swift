@@ -96,7 +96,7 @@ final class HostHTTPServerTests: XCTestCase {
     }
 
     private func direct(_ newPort: UInt16) async throws {
-        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: newPort, token: secret))
+        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: newPort, token: secret, totpEnabled: false))
     }
 
     /// Reserve an OS-assigned free port. Held listeners also exercise bind failure.
@@ -593,7 +593,7 @@ final class HostHTTPServerTests: XCTestCase {
         let (occupiedFD, occupiedPort) = try reservePort()
         defer { Darwin.close(occupiedFD) }
         do {
-            try await server.configureDirect(DirectNetworkConfig(enabled: true, port: occupiedPort, token: "replacement-token"))
+            try await server.configureDirect(DirectNetworkConfig(enabled: true, port: occupiedPort, token: "replacement-token", totpEnabled: false))
             XCTFail("configuring an occupied port must throw")
         } catch {}
         XCTAssertEqual(try request("/api/state", headers: ["Cookie": "tr_direct=\(secret)"], on: secondPort).status, 200)
@@ -646,7 +646,7 @@ final class HostHTTPServerTests: XCTestCase {
         for cookie in ["tr_direct=wrong", "tr_direct="] {
             XCTAssertEqual(try request("/api/state", headers: ["Cookie": cookie], on: directPort).status, 401)
         }
-        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: directPort, token: "rotated-token"))
+        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: directPort, token: "rotated-token", totpEnabled: false))
         XCTAssertEqual(try request("/api/state", headers: ["Cookie": "tr_direct=\(secret)"], on: directPort).status, 401)
         let response = try request("/api/state", headers: ["Cookie": "tr_direct=rotated-token"], on: directPort)
         XCTAssertEqual(response.status, 200)

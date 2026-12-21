@@ -132,7 +132,7 @@ final class DirectShortTokenTests: XCTestCase {
     func testShortPathBootstrapAndCrockfordNormalization() async throws {
         let directPort = try unusedPort()
         let token = "A0K1M7"
-        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: directPort, token: token))
+        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: directPort, token: token, totpEnabled: false))
         let directOrigin = "http://127.0.0.1:\(directPort)"
 
         // GET /T/<token> sets HttpOnly cookie and 302 redirects to /
@@ -172,7 +172,7 @@ final class DirectShortTokenTests: XCTestCase {
     func testLegacyHexTokenRemainsExactAndCompatible() async throws {
         let directPort = try unusedPort()
         let legacy = "0123456789abcdef0123456789abcdef"
-        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: directPort, token: legacy))
+        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: directPort, token: legacy, totpEnabled: false))
         let directOrigin = "http://127.0.0.1:\(directPort)"
 
         let bootstrap = try request("/?token=\(legacy)", on: directPort)
@@ -193,7 +193,7 @@ final class DirectShortTokenTests: XCTestCase {
     func testRateLimitReturns429WithRetryAfterAndResetsOnRotationOrSuccess() async throws {
         let directPort = try unusedPort()
         let token = "A3K9M7"
-        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: directPort, token: token))
+        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: directPort, token: token, totpEnabled: false))
         let directOrigin = "http://127.0.0.1:\(directPort)"
 
         // 4 wrong attempts + 1 success clears failure state
@@ -251,7 +251,7 @@ final class DirectShortTokenTests: XCTestCase {
 
         // Token rotation clears rate-limit state immediately
         let rotated = "B4M8N2"
-        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: directPort, token: rotated))
+        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: directPort, token: rotated, totpEnabled: false))
         let afterRotate = try request("/T/\(rotated)", on: directPort)
         XCTAssertEqual(afterRotate.status, 302)
         XCTAssertTrue((afterRotate.headers["set-cookie"] ?? "").contains("tr_direct=\(rotated)"))
@@ -263,7 +263,7 @@ final class DirectShortTokenTests: XCTestCase {
         }
         let directPort = try unusedPort()
         let token = "C5N7P3"
-        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: directPort, token: token))
+        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: directPort, token: token, totpEnabled: false))
 
         // 5 failures from 127.0.0.1 rate-limit 127.0.0.1 only.
         for _ in 0..<5 {
@@ -292,7 +292,7 @@ final class DirectShortTokenTests: XCTestCase {
     func testCookieGuessesTriggerRateLimitAndBlockEvenValidCookieDuringCooldown() async throws {
         let directPort = try unusedPort()
         let token = "D6P8R4"
-        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: directPort, token: token))
+        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: directPort, token: token, totpEnabled: false))
 
         // First 4 wrong cookie guesses return 401 and clear the stale cookie.
         for i in 1...4 {
@@ -324,7 +324,7 @@ final class DirectShortTokenTests: XCTestCase {
     func testSettingsStoreEnforcesAndRepairsPrivatePermissions() throws {
         let dir = root.appendingPathComponent("settings-acl", isDirectory: true)
         let file = dir.appendingPathComponent("settings.json")
-        try SettingsStore.saveDirectNetwork(DirectNetworkConfig(enabled: true, port: 7444, token: "A3K9M7"), to: file)
+        try SettingsStore.saveDirectNetwork(DirectNetworkConfig(enabled: true, port: 7444, token: "A3K9M7", totpEnabled: false), to: file)
 
         var dst = stat()
         var fst = stat()
@@ -424,7 +424,7 @@ final class DirectShortTokenTests: XCTestCase {
 
         let token = "K4M9N2"
         do {
-            try await server.configureDirect(DirectNetworkConfig(enabled: true, port: occupiedPort, token: token))
+            try await server.configureDirect(DirectNetworkConfig(enabled: true, port: occupiedPort, token: token, totpEnabled: false))
             XCTFail("expected occupied port to fail")
         } catch {
             // Expected bind failure
@@ -432,10 +432,10 @@ final class DirectShortTokenTests: XCTestCase {
 
         // Changing port while still disabled succeeds without binding.
         let freePort = try unusedPort()
-        try await server.configureDirect(DirectNetworkConfig(enabled: false, port: freePort, token: token))
+        try await server.configureDirect(DirectNetworkConfig(enabled: false, port: freePort, token: token, totpEnabled: false))
 
         // Enabling on the newly saved port succeeds.
-        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: freePort, token: token))
+        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: freePort, token: token, totpEnabled: false))
         let res = try request("/", on: freePort)
         XCTAssertEqual(res.status, 200)
     }
