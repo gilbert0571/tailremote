@@ -182,6 +182,8 @@ jobs:
           echo "ESBUILD_PATH=$ESBUILD_BIN" >> "$GITHUB_ENV"
 
       - name: macOS Release GUI smoke & deterministic UI fuzzer
+        env:
+          TAILREMOTE_VERSION: ${{ needs.meta.outputs.version }}
         run: |
           ./tailrtc/scripts/build_mbedtls_min.sh
           TAILREMOTE_UI_TEST=1 ./macos/build.sh --release
@@ -190,6 +192,7 @@ jobs:
       - name: Build and package macOS app
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAILREMOTE_VERSION: ${{ needs.meta.outputs.version }}
         run: ./macos/release.sh
 
       - name: macOS Release smoke gate

@@ -369,4 +369,69 @@ extension UpdaterMenuTests {
         let symlinkHex = try sha256Hex(of: symlinkZip)
         XCTAssertThrowsError(try AppUpdater.verifyAndStageUpdate(zipURL: symlinkZip, expectedHex: symlinkHex, installedApp: installed))
     }
+
+    // MARK: - Displayed version (Hub footer, status payload, update dialogs)
+
+    func testStampedBundleVersionIsReadFromInfoPlist() throws {
+        let stamped = try createAppBundle(
+            at: fixtureRoot.appendingPathComponent("Versioned.app", isDirectory: true),
+            version: "2.3.2-dev.2"
+        )
+        XCTAssertEqual(AppVersion.bundleVersion(bundle: try XCTUnwrap(Bundle(url: stamped))), "2.3.2-dev.2")
+
+        let missing = try createAppBundle(
+            at: fixtureRoot.appendingPathComponent("NoVersion.app", isDirectory: true),
+            version: nil
+        )
+        XCTAssertNil(AppVersion.bundleVersion(bundle: try XCTUnwrap(Bundle(url: missing))))
+
+        let malformed = try createAppBundle(
+            at: fixtureRoot.appendingPathComponent("MalformedVersion.app", isDirectory: true),
+            version: "nightly"
+        )
+        XCTAssertNil(AppVersion.bundleVersion(bundle: try XCTUnwrap(Bundle(url: malformed))))
+    }
+
+    func testNonReleaseBundleStillReportsItsStampedVersion() async throws {
+        let devApp = try createAppBundle(
+            at: fixtureRoot.appendingPathComponent("TailRemote Dev.app", isDirectory: true),
+            version: "2.3.2-dev.2",
+            bundleID: "com.reddawn.tailremote.dev"
+        )
+        let devExec = devApp.appendingPathComponent("Contents/MacOS/TailRemote")
+        // A development bundle identifier is never an automatic-update target...
+        XCTAssertNil(InstalledAppBundle.resolve(executableURL: devExec))
+
+        // ...but the footer must still report the version it was built with instead of "dev".
+        let devUpdater = AppUpdater(
+            makeSessionConfiguration: {
+                let config = URLSessionConfiguration.ephemeral
+                config.protocolClasses = [StubUpdaterURLProtocol.self]
+                return config
+            },
+            executableURLProvider: { devExec },
+            unstampedVersionProvider: { "2.3.2-dev.2" }
+        )
+        XCTAssertEqual(devUpdater.currentVersion, "2.3.2-dev.2")
+        XCTAssertEqual(devUpdater.remoteStatusPayload()["current"] as? String, "2.3.2-dev.2")
+
+        let newerManifest = manifestJSON(version: "99.0.0")
+        StubUpdaterURLProtocol.installHandler { _, proto in
+            proto.respond(headers: ["Content-Type": "application/json"], data: newerManifest)
+        }
+        await devUpdater.checkForUpdates(manual: false, showAlerts: false)
+        XCTAssertEqual(devUpdater.state, .idle)
+
+        // Release bundles keep reporting the version of the app that would be updated.
+        let releaseApp = try createAppBundle(
+            at: fixtureRoot.appendingPathComponent("Precedence/TailRemote.app", isDirectory: true),
+            version: "2.3.2"
+        )
+        let releaseUpdater = AppUpdater(
+            makeSessionConfiguration: { URLSessionConfiguration.ephemeral },
+            executableURLProvider: { releaseApp.appendingPathComponent("Contents/MacOS/TailRemote") },
+            unstampedVersionProvider: { "9.9.9" }
+        )
+        XCTAssertEqual(releaseUpdater.currentVersion, "2.3.2")
+    }
 }

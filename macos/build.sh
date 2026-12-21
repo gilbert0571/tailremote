@@ -75,6 +75,12 @@ app="$PWD/.build/TailRemote.app"
 rm -rf "$app/Contents/Frameworks"
 mkdir -p "$app/Contents/"{MacOS,Resources,Library/LaunchDaemons}
 cp Packaging/Info.plist "$app/Contents/Info.plist"
+
+# Stamp the bundle version (see version.sh) so the Hub footer, the status payload and the
+# updater all report the released/tag version instead of the placeholder kept in git.
+app_version=$(./version.sh)
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $app_version" \
+    -c "Set :CFBundleVersion $app_version" "$app/Contents/Info.plist"
 rm -f "$app/Contents/Resources/Assets.car"
 cp Packaging/TailRemote.icns "$app/Contents/Resources/"
 cp Packaging/com.reddawn.tailremote.daemon.plist "$app/Contents/Library/LaunchDaemons/"

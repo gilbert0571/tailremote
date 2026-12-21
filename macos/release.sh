@@ -32,7 +32,7 @@ export SIGN_IDENTITY
 export HARDENED_RUNTIME=1
 
 arch=${ARCH:-$(uname -m)}
-version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Packaging/Info.plist)
+version=$(./version.sh)   # same source of truth build.sh stamps into the bundle
 dist="$PWD/dist"
 mkdir -p "$dist"
 

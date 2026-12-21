@@ -30,14 +30,17 @@ final class AppUpdater {
     private let makeSessionConfiguration: () -> URLSessionConfiguration
     private let executableURLProvider: @Sendable () -> URL?
     private let cachedInitialVersion: String?
+    private let unstampedVersionProvider: @Sendable () -> String?
 
     init(
         makeSessionConfiguration: @escaping () -> URLSessionConfiguration = { .ephemeral },
-        executableURLProvider: @escaping @Sendable () -> URL? = { InstalledAppBundle.currentProcessExecutableURL() }
+        executableURLProvider: @escaping @Sendable () -> URL? = { InstalledAppBundle.currentProcessExecutableURL() },
+        unstampedVersionProvider: @escaping @Sendable () -> String? = { AppVersion.bundleVersion() }
     ) {
         self.makeSessionConfiguration = makeSessionConfiguration
         self.executableURLProvider = executableURLProvider
         self.cachedInitialVersion = InstalledAppBundle.resolve(executableURL: executableURLProvider())?.version
+        self.unstampedVersionProvider = unstampedVersionProvider
     }
 
     func remoteStatusPayload() -> [String: Any] {
@@ -93,7 +96,11 @@ final class AppUpdater {
     }
 
     var currentVersion: String {
-        cachedInitialVersion ?? "dev"
+        // Official release bundles report the version of the app bundle that would be updated.
+        // Anything else (a dev bundle identifier, an unsigned repackage) is not updatable through
+        // the manifest, but still reports the version stamped into its own Info.plist so the Hub
+        // footer and the status payload show the real build instead of a placeholder.
+        cachedInitialVersion ?? unstampedVersionProvider() ?? AppVersion.fallback
     }
 
     var availableRelease: UpdateRelease? {
