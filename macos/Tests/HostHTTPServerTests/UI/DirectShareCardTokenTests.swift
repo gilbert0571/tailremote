@@ -4,7 +4,14 @@ import XCTest
 
 @MainActor
 final class DirectShareCardTokenTests: XCTestCase {
-    private func makeState(token: String, pinned: Bool, totp: Bool = false, code: String = "") -> HubState {
+    private func makeState(
+        token: String,
+        pinned: Bool,
+        totp: Bool = false,
+        code: String = "",
+        secondsLeft: Int = TOTP.period,
+        interfaces: [DirectNetworkInterface] = []
+    ) -> HubState {
         HubState(
             languageCode: "en",
             deviceName: "Test Mac",
@@ -31,8 +38,8 @@ final class DirectShareCardTokenTests: XCTestCase {
             directTokenPinned: pinned,
             directTOTPEnabled: totp,
             directTOTPCode: code,
-            directTOTPSecondsLeft: TOTP.period,
-            directInterfaces: [],
+            directTOTPSecondsLeft: secondsLeft,
+            directInterfaces: interfaces,
             selectedDirectAddress: "",
             directError: nil,
             directCopied: false,
@@ -73,11 +80,12 @@ final class DirectShareCardTokenTests: XCTestCase {
         XCTAssertTrue(card.tokenPill.isPill)
     }
 
-    func testTOTPModeShowsRollingCodeAndCopyAddressButton() throws {
+    func testTOTPModeShowsRollingCodeWithFixedCountdownAndCopyAddress() throws {
         let card = makeCard()
         let lang = AppLanguage.shared
         let code = try XCTUnwrap(TOTP.currentCode(token: "MYROOM24"))
-        card.update(state: makeState(token: "MYROOM24", pinned: true, totp: true, code: code), lang: lang)
+        let lan = DirectNetworkInterface(name: "en0", address: "192.168.60.35", label: "en0 192.168.60.35")
+        card.update(state: makeState(token: "MYROOM24", pinned: true, totp: true, code: code, interfaces: [lan]), lang: lang)
 
         var labels: [String] = []
         func walk(_ view: NSView) {
@@ -89,14 +97,39 @@ final class DirectShareCardTokenTests: XCTestCase {
         walk(card.view)
         XCTAssertTrue(labels.contains(code), "the rolling passcode should be visible in the card")
         XCTAssertTrue(labels.contains(lang.t("direct.codeTitle")))
-        XCTAssertTrue(labels.contains { $0.hasPrefix("\u{21BB}") }, "the countdown next to the code is expected")
+        XCTAssertTrue(
+            labels.contains { $0.range(of: "^\u{21BB} \\d{2}s$", options: .regularExpression) != nil },
+            "the countdown stays two digits wide so the pill never jitters"
+        )
 
         var buttons: [ModernButton] = []
         collectButtons(card.view, into: &buttons)
         let copy = try XCTUnwrap(buttons.first { $0.variant == .primary })
-        XCTAssertEqual(buttonTitles(copy).last, lang.t("direct.copyCode"))
-        let address = try XCTUnwrap(buttons.first { buttonTitles($0).last == lang.t("direct.copyAddress") })
-        XCTAssertTrue(address.isEnabled)
+        XCTAssertEqual(
+            buttonTitles(copy).last,
+            lang.t("direct.copyAddress"),
+            "with 2FA on, the main button copies the address"
+        )
+        XCTAssertTrue(copy.isEnabled, "the address is available, so the copy button is enabled")
+        XCTAssertEqual(
+            buttons.filter { buttonTitles($0).last == lang.t("direct.copyAddress") }.count,
+            1,
+            "the code pill should not carry a second copy-address button"
+        )
+    }
+
+    func testRollingCodeRowFollowsTheTokenRow() throws {
+        let card = makeCard()
+        card.update(state: makeState(token: "MYROOM24", pinned: true, totp: true, code: "123456"), lang: AppLanguage.shared)
+
+        let tokenRow = try XCTUnwrap(card.tokenPill.superview)
+        let codeRow = try XCTUnwrap(card.codePill.superview)
+        let stack = try XCTUnwrap(tokenRow.superview as? NSStackView)
+        XCTAssertTrue(stack === codeRow.superview, "both rows live in the same column")
+
+        let tokenIndex = try XCTUnwrap(stack.arrangedSubviews.firstIndex(of: tokenRow))
+        let codeIndex = try XCTUnwrap(stack.arrangedSubviews.firstIndex(of: codeRow))
+        XCTAssertLessThan(tokenIndex, codeIndex, "the rolling code sits right after the token")
     }
 
     func testPinnedTokenDisablesRotateAndKeepsLabeledPinButton() throws {

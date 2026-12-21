@@ -240,7 +240,6 @@ final class HubViewController: NSViewController {
         directCard.onSetTokenPinned = { [weak self] in self?.model.setDirectTokenPinned($0) }
         directCard.onSetTOTPEnabled = { [weak self] in self?.model.setDirectTOTPEnabled($0) }
         directCard.onCopyCode = { [weak self] in self?.model.copyDirectCode() }
-        directCard.onCopyAddress = { [weak self] in self?.model.copyDirectAddress() }
         directCard.onSetToken = { [weak self] token, done in
             guard let self else { done(nil); return }
             self.model.setDirectToken(token, completion: done)

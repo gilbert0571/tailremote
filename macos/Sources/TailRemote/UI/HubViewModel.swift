@@ -48,14 +48,6 @@ struct HubState: Equatable {
         return DirectNetwork.accessURL(ip: ip, port: directPort, token: directToken, totpEnabled: directTOTPEnabled)
     }
 
-    /// Bare origin of the selected address, without any token in it.
-    var directAddressURL: String? {
-        guard directEnabled else { return nil }
-        let ip = directInterfaces.first(where: { $0.address == selectedDirectAddress })?.address
-            ?? directInterfaces.first?.address
-        guard let ip else { return nil }
-        return DirectNetwork.baseURL(ip: ip, port: directPort)
-    }
 
     var directQRURL: String? {
         guard directEnabled, !directToken.isEmpty else { return nil }
@@ -232,14 +224,6 @@ final class HubViewModel {
         return DirectNetwork.accessQRURL(ip: ip, port: directPort, token: directToken, totpEnabled: directTOTPEnabled)
     }
 
-    /// Bare origin of the selected address, used by the "copy address" button.
-    var directAddressURL: String? {
-        guard directEnabled else { return nil }
-        let ip = directInterfaces.first(where: { $0.address == selectedDirectAddress })?.address
-            ?? directInterfaces.first?.address
-        guard let ip else { return nil }
-        return DirectNetwork.baseURL(ip: ip, port: directPort)
-    }
 
     init(
         host: HostController,
@@ -596,18 +580,6 @@ final class HubViewModel {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
     }
 
-    func copyDirectAddress() {
-        guard let directAddressURL else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(directAddressURL, forType: .string)
-        directCopied = true
-        directCopyResetWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            self?.directCopied = false
-        }
-        directCopyResetWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
-    }
 
     func copyPeerURL(_ peer: DesktopPeer) {
         guard let url = peer.url else { return }

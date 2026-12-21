@@ -552,7 +552,6 @@ final class DirectShareCard: NSObject {
     var onSetTokenPinned: ((Bool) -> Void)?
     var onSetTOTPEnabled: ((Bool) -> Void)?
     var onCopyCode: (() -> Void)?
-    var onCopyAddress: (() -> Void)?
     var onSetToken: ((String, @escaping @MainActor (String?) -> Void) -> Void)?
     var onSetPort: ((UInt16, @escaping @MainActor (String?) -> Void) -> Void)?
     var onCopyErrorForAI: (() -> Void)? {
@@ -585,8 +584,7 @@ final class DirectShareCard: NSObject {
     private let copyButton = ModernButton(variant: .primary, compact: false)
     private let pinButton = ModernButton(variant: .secondary, compact: false, leadingSymbol: "pin")
     private let rotateButton = ModernButton(variant: .icon, compact: false, leadingSymbol: "arrow.clockwise")
-    private let addressButton = ModernButton(variant: .secondary, compact: false, leadingSymbol: "link")
-    private let codePill = HubActionControl()
+    let codePill = HubActionControl()
     private let codeCaptionLabel = HubTheme.makeLabel("", size: 11, weight: .medium, color: .secondaryLabelColor)
     private let codeValueLabel = HubTheme.makeLabel("", size: 15, weight: .semibold, monospaced: true)
     private let codeTimerLabel = HubTheme.makeLabel("", size: 11, weight: .medium, monospaced: true, color: .secondaryLabelColor)
@@ -722,10 +720,9 @@ final class DirectShareCard: NSObject {
         codePill.hoverLabel = codeValueLabel
         codePill.hoverFill = (.labelColor, 0.06, 0.11)
         codePill.onClick = { [weak self] in self?.onCopyCode?() }
-        addressButton.onClick = { [weak self] in self?.onCopyAddress?() }
 
         let codeRow = HubTheme.makeStack(
-            [codePill, addressButton, HubTheme.makeSpacer(minWidth: 8, priority: .init(1))],
+            [codePill, HubTheme.makeSpacer(minWidth: 8, priority: .init(1))],
             orientation: .horizontal,
             alignment: .centerY,
             spacing: 8
@@ -744,7 +741,7 @@ final class DirectShareCard: NSObject {
         )
 
         let leftControls = HubTheme.makeStack(
-            [noInterfaceLabel, interfacePicker, codeRow, tokenRow, buttonRow, totpRow],
+            [noInterfaceLabel, interfacePicker, tokenRow, codeRow, buttonRow, totpRow],
             orientation: .vertical,
             alignment: .width,
             spacing: 12
@@ -825,20 +822,20 @@ final class DirectShareCard: NSObject {
         totpSwitch.setAccessibilityLabel(totpHelp)
 
         codePill.isHidden = !totpOn
-        addressButton.isHidden = !totpOn
         if totpOn {
             let code = state.directTOTPCode
             codeCaptionLabel.stringValue = lang.t("direct.codeTitle")
             codeValueLabel.stringValue = code.isEmpty ? "······" : code
-            codeTimerLabel.stringValue = "\u{21BB} \(state.directTOTPSecondsLeft)s"
+            codeTimerLabel.stringValue = String(format: "\u{21BB} %02ds", max(0, min(99, state.directTOTPSecondsLeft)))
             let codeHelp = lang.t("direct.codeHelp", ["period": String(TOTP.period)])
             codePill.toolTip = codeHelp
             codePill.customAccessibilityLabel = codeHelp
             codePill.customAccessibilityValue = code
-            configureCopyButton(copyButton, copied: state.directCopied, lang: lang, title: lang.t("direct.copyCode"), leadingSymbol: "number")
-            copyButton.isEnabled = !code.isEmpty
-            addressButton.configure(title: lang.t("direct.copyAddress"), leadingSymbol: "link")
-            addressButton.toolTip = shareURL ?? lang.t("direct.copyAddress")
+            let addressTitle = lang.t("direct.copyAddress")
+            configureCopyButton(copyButton, copied: state.directCopied, lang: lang, title: addressTitle, leadingSymbol: "link")
+            copyButton.isEnabled = (shareURL != nil)
+            copyButton.toolTip = shareURL ?? addressTitle
+            copyButton.customAccessibilityLabel = addressTitle
             qrBadge.view.toolTip = lang.t("direct.scanHelp")
         } else {
             configureShareCopyButton(copyButton, copied: state.directCopied, lang: lang)
