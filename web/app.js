@@ -320,11 +320,6 @@ function startViewer() {
       const status = await api('/api/status');
       if (!isSelectionCurrent(generation)) return;
       host = status;
-      if (overlay.completedUpdateVersion && status.update?.current !== overlay.completedUpdateVersion) {
-        overlay.clearCompletedUpdateVersion();
-      }
-      overlay.receiveHostUpdate(host.update);
-      if (overlay.hostUpdating) return;
       if (host.sameDevice) {
         overlay.showConnection(t('conn.sameDevice'), true);
         $('reconnect').hidden = true;
@@ -422,7 +417,6 @@ function startViewer() {
       prevSession?.id &&
       getCurrent() === prevSession &&
       prevSession.pc?.connectionState === 'connected' &&
-      !overlay.hostUpdating &&
       prevCodec === prefs.codec &&
       prevHdrActive === Boolean(prefs.hdr && display.hdr) &&
       !(prefs.audio && !prevSession.audio)
@@ -533,7 +527,7 @@ function startViewer() {
   $('keepDirection').onclick = () => overlay.showConnection(t('conn.kept'), true);
   $('reconnect').onclick = load;
   $('dataSaverButton').onclick = () => {
-    if (overlay.hostUpdating || !display || !prefs) return;
+    if (!display || !prefs) return;
     session.resetStartupRecovery();
     prefs.dataSaver = true;
     prefs.fps = streamMode(prefs).fps;
@@ -542,7 +536,7 @@ function startViewer() {
     session.connect();
   };
   $('fallbackH264Button').onclick = () => {
-    if (overlay.hostUpdating || !display || !prefs) return;
+    if (!display || !prefs) return;
     session.resetStartupRecovery();
     session.resetHevcAutoFallback();
     prefs.codec = 'H264';
@@ -636,7 +630,6 @@ function startViewer() {
     getLatestRtcStats: overlay.getLatestRtcStats,
     scheduleHide,
     clearHideTimer: () => clearTimeout(hideTimer),
-    onHostUpdate: overlay.receiveHostUpdate,
     onCodecChange: session.resetHevcAutoFallback,
     showToast: (msg, ms) => transfer.showToast(msg, ms),
     restoreStageFocus,

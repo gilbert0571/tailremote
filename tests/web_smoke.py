@@ -170,7 +170,7 @@ def main() -> int:
             cdp.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 400, "y": 300}, session_id=session_id)
             cdp.call("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": 400, "y": 300, "deltaX": 0, "deltaY": -60}, session_id=session_id)
 
-            # Regression: corrupted localStorage prefs, update-panel null refresh, and display-gone stale prefs
+            # Regression: corrupted localStorage prefs and display-gone stale prefs
             cdp.evaluate("localStorage.setItem('tailremote.display.disp-1', '{bad-json')", session_id)
             status_state["displays"] = [
                 {
@@ -199,7 +199,6 @@ def main() -> int:
                 },
             ]
             status_state["codecs"] = ["H264"]
-            status_state["update"] = {"current": "1.0.0", "available": "1.1.0", "state": "available"}
             cdp.evaluate("document.getElementById('reconnect').click()", session_id)
             deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline:
@@ -260,21 +259,18 @@ def main() -> int:
                   const panel = document.getElementById('panel');
                   document.getElementById('qualityButton').click();
                   const qualOpen = panel.open;
-                  document.getElementById('updateButton').click();
-                  const updOpen = panel.open;
                   // Leave Display panel open before display removal to verify reconnect closes it
                   document.getElementById('displayButton').click();
                   const dispOpen = panel.open;
-                  return { dispOpen, qualOpen, updOpen };
+                  return { dispOpen, qualOpen };
                 })()""",
                 session_id,
             )
             if not panel_ok or not all(panel_ok.values()):
                 raise RuntimeError(f"Panel open regression check failed: {panel_ok!r}")
 
-            # Host drops update and displays while Display panel is open -> reload state via reconnect
+            # Host drops displays while the Display panel is open -> reload state via reconnect
             status_state["displays"] = []
-            status_state["update"] = None
             cdp.evaluate("document.getElementById('reconnect').click()", session_id)
             deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline:
@@ -302,7 +298,7 @@ def main() -> int:
                 session_id,
             )
             if not stale_ok or not all(stale_ok.values()):
-                raise RuntimeError(f"Stale display/update regression check failed: {stale_ok!r}")
+                raise RuntimeError(f"Stale display regression check failed: {stale_ok!r}")
 
             # Notch-aware fullscreen Match Screen check (macOS host, Windows host, external 1080p)
             def wait_until(pred, err_msg: Any, timeout: float = 10.0) -> None:

@@ -25,3 +25,30 @@ enum AppVersion {
     /// Best-effort version of the running build.
     static var display: String { bundleVersion() ?? fallback }
 }
+
+/// Minimal semantic-version parser used to validate the stamped bundle version.
+enum SemVer {
+    static func parseStrict(_ raw: String) -> [Int]? {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("v") || cleaned.hasPrefix("V") {
+            cleaned.removeFirst()
+        }
+        if let suffixStart = cleaned.firstIndex(where: { $0 == "-" || $0 == "+" }) {
+            cleaned = String(cleaned[..<suffixStart])
+        }
+        guard !cleaned.isEmpty else { return nil }
+        let parts = cleaned.split(separator: ".", omittingEmptySubsequences: false)
+        guard !parts.isEmpty else { return nil }
+        var numbers: [Int] = []
+        numbers.reserveCapacity(parts.count)
+        for part in parts {
+            guard !part.isEmpty,
+                  part.allSatisfy({ $0 >= "0" && $0 <= "9" }),
+                  let value = Int(part), value >= 0 else {
+                return nil
+            }
+            numbers.append(value)
+        }
+        return numbers
+    }
+}

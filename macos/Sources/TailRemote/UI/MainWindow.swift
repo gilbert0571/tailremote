@@ -46,9 +46,8 @@ final class HubViewController: NSViewController {
 
     // Footer
     private let footerBar = ThemedView(style: .footerBar)
-    private let footerUpdateBox = NSView()
-    private(set) var currentFooterUpdateView: NSView?
-    private var lastFooterUpdaterState: AppUpdater.State?
+    private let footerVersionBox = NSView()
+    private(set) var currentFooterVersionView: NSView?
     private var lastFooterLanguageCode: String?
     private var lastFooterAppVersion: String?
     private let displayErrorLabel = HubTheme.makeLabel("", size: 12, color: .systemRed)
@@ -190,10 +189,10 @@ final class HubViewController: NSViewController {
         rootView.addSubview(footerDivider)
         rootView.addSubview(footerBar)
 
-        footerUpdateBox.translatesAutoresizingMaskIntoConstraints = false
-        footerUpdateBox.setContentHuggingPriority(.required, for: .horizontal)
-        footerUpdateBox.setContentCompressionResistancePriority(.required, for: .horizontal)
-        footerUpdateBox.pinSize(height: 24)
+        footerVersionBox.translatesAutoresizingMaskIntoConstraints = false
+        footerVersionBox.setContentHuggingPriority(.required, for: .horizontal)
+        footerVersionBox.setContentCompressionResistancePriority(.required, for: .horizontal)
+        footerVersionBox.pinSize(height: 24)
 
         displayErrorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -205,7 +204,7 @@ final class HubViewController: NSViewController {
         }
 
         let footerStack = HubTheme.makeStack([
-            footerUpdateBox,
+            footerVersionBox,
             displayErrorLabel,
             HubTheme.makeSpacer(),
             remoteUnlockCheckbox,
@@ -257,13 +256,7 @@ final class HubViewController: NSViewController {
                 self.render(self.model.makeState())
             }
         }
-        let updObs = NotificationCenter.default.addObserver(forName: AppUpdater.didChangeNotification, object: model.updater, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.render(self.model.makeState())
-            }
-        }
-        observers = [langObs, updObs]
+        observers = [langObs]
     }
 
     func render(_ state: HubState, force: Bool = false) {
@@ -351,7 +344,7 @@ final class HubViewController: NSViewController {
         }
 
         // Footer
-        updateFooterUpdaterControl(state: state, lang: lang)
+        updateFooterVersionLabel(state: state, lang: lang)
         displayErrorLabel.stringValue = state.displayError ?? ""
         displayErrorLabel.isHidden = (state.displayError == nil)
 
@@ -369,116 +362,31 @@ final class HubViewController: NSViewController {
         notifyDesiredHeight()
     }
 
-    private func makeFooterHoverControl(hoverTint: NSColor, hoverAlpha: CGFloat) -> HubActionControl {
-        let btn = HubActionControl()
-        btn.wantsLayer = true
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        btn.tracksHover = true
-        btn.focusRingCornerRadius = 6
-        btn.layer?.cornerRadius = 6
-        btn.layer?.cornerCurve = .continuous
-        btn.hoverFill = (hoverTint, 0, hoverAlpha)
-        return btn
-    }
-
-    private func makeFooterIconButton(symbol: String, size: CGFloat, tint: NSColor, tooltip: String, a11y: String, onClick: @escaping () -> Void) -> NSView {
-        let btn = makeFooterHoverControl(hoverTint: tint, hoverAlpha: 0.12)
-        let icon = HubTheme.makeSymbolView(symbol, size: size, weight: .semibold, tint: tint)
-        btn.addSubview(icon)
-        btn.pinSize(width: 24, height: 22)
-        icon.pinCenter(in: btn)
-        btn.toolTip = tooltip
-        btn.customAccessibilityLabel = a11y
-        btn.onClick = onClick
-        return btn
-    }
-
-    private func makeFooterSpinnerBox(tooltip: String) -> NSView {
-        let box = NSView()
-        box.translatesAutoresizingMaskIntoConstraints = false
-        let sp = NSProgressIndicator()
-        sp.style = .spinning
-        sp.controlSize = .small
-        sp.translatesAutoresizingMaskIntoConstraints = false
-        sp.startAnimation(nil)
-        box.addSubview(sp)
-        box.toolTip = tooltip
-        box.pinSize(width: 22, height: 22)
-        sp.pinCenter(in: box)
-        return box
-    }
-
-    private func updateFooterUpdaterControl(state: HubState, lang: AppLanguage) {
-        if lastFooterUpdaterState == state.updaterState,
-           lastFooterLanguageCode == state.languageCode,
+    private func updateFooterVersionLabel(state: HubState, lang: AppLanguage) {
+        if lastFooterLanguageCode == state.languageCode,
            lastFooterAppVersion == state.appVersion,
-           currentFooterUpdateView != nil {
+           currentFooterVersionView != nil {
             return
         }
 
-        if case .downloading(let version, let progress) = state.updaterState,
-           case .downloading = lastFooterUpdaterState,
-           let ring = currentFooterUpdateView as? CustomDrawView {
-            ring.content = .progressRing(progress)
-            ring.toolTip = lang.t("update.downloading", ["version": version, "pct": "\(Int(progress * 100))"])
-            lastFooterUpdaterState = state.updaterState
-            lastFooterLanguageCode = state.languageCode
-            lastFooterAppVersion = state.appVersion
-            return
-        }
-
-        currentFooterUpdateView?.removeFromSuperview()
-        let next: NSView
-
-        let updater = model.updater
-        switch state.updaterState {
-        case .available(let release):
-            let text = lang.t("menu.updateAvailable", ["version": release.version])
-            next = makeFooterIconButton(symbol: "arrow.up.circle.fill", size: 16, tint: .controlAccentColor, tooltip: text, a11y: text) {
-                updater.presentAvailableUpdate(release)
-            }
-        case .downloading(let version, let progress):
-            let ring = CustomDrawView(width: 23, height: 15, content: .progressRing(progress))
-            ring.toolTip = lang.t("update.downloading", ["version": version, "pct": "\(Int(progress * 100))"])
-            next = ring
-        case .verifying:
-            next = makeFooterSpinnerBox(tooltip: lang.t("update.verifying"))
-        case .installing:
-            next = makeFooterSpinnerBox(tooltip: lang.t("update.installing"))
-        case .error(let message):
-            let a11y = message.isEmpty ? lang.t("menu.checkUpdates") : message
-            next = makeFooterIconButton(symbol: "exclamationmark.circle.fill", size: 15, tint: .systemOrange, tooltip: message, a11y: a11y) {
-                updater.retryInstall()
-            }
-        case .idle, .checking:
-            let btn = makeFooterHoverControl(hoverTint: .labelColor, hoverAlpha: 0.06)
-            let versionLabel = HubTheme.makeLabel("v\(state.appVersion)", size: 12, weight: .medium, monospaced: true, color: .secondaryLabelColor)
-            versionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-            let stack = HubTheme.makeStack([versionLabel], orientation: .horizontal, alignment: .centerY, spacing: 5)
-            if case .checking = state.updaterState {
-                let sp = NSProgressIndicator()
-                sp.style = .spinning
-                sp.controlSize = .mini
-                sp.startAnimation(nil)
-                stack.addArrangedSubview(sp)
-            }
-            btn.addSubview(stack)
-            stack.pinEdges(to: btn, horizontal: 6, vertical: 2)
-            btn.hoverLabel = versionLabel
-            btn.toolTip = lang.t("menu.checkUpdates")
-            btn.customAccessibilityLabel = "v\(state.appVersion), \(lang.t("menu.checkUpdates"))"
-            btn.onClick = { updater.checkForUpdates(manual: true) }
-            next = btn
-        }
-
-        footerUpdateBox.addSubview(next)
+        currentFooterVersionView?.removeFromSuperview()
+        let versionLabel = HubTheme.makeLabel(
+            "v\(state.appVersion)",
+            size: 12,
+            weight: .medium,
+            monospaced: true,
+            color: .secondaryLabelColor
+        )
+        versionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        versionLabel.toolTip = lang.t("footer.versionHelp", ["version": state.appVersion])
+        versionLabel.setAccessibilityLabel("v\(state.appVersion)")
+        footerVersionBox.addSubview(versionLabel)
         NSLayoutConstraint.activate([
-            next.leadingAnchor.constraint(equalTo: footerUpdateBox.leadingAnchor),
-            next.trailingAnchor.constraint(equalTo: footerUpdateBox.trailingAnchor),
-            next.centerYAnchor.constraint(equalTo: footerUpdateBox.centerYAnchor)
+            versionLabel.leadingAnchor.constraint(equalTo: footerVersionBox.leadingAnchor),
+            versionLabel.trailingAnchor.constraint(equalTo: footerVersionBox.trailingAnchor),
+            versionLabel.centerYAnchor.constraint(equalTo: footerVersionBox.centerYAnchor)
         ])
-        currentFooterUpdateView = next
-        lastFooterUpdaterState = state.updaterState
+        currentFooterVersionView = versionLabel
         lastFooterLanguageCode = state.languageCode
         lastFooterAppVersion = state.appVersion
     }

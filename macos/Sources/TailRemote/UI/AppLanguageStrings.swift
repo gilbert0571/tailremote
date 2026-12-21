@@ -27,7 +27,6 @@ extension AppLanguage {
     private static let englishOnlyStrings: [String: String] = [
         "direct.noInterface": "No active network connection",
         "devices.errorTitle": "Could not load devices",
-        "update.checkFailedTitle": "Update check failed",
         "alert.openFailed": "Could not open {name}",
         "alert.checkTailscale": "Check that both devices are connected to Tailscale.",
         "alert.launchAtLoginFailed": "Could not update Launch at Login",
@@ -38,7 +37,6 @@ extension AppLanguage {
         "ai.directFailed": "Direct network couldn’t start on this port.",
         "ai.tailscaleFailed": "Tailscale connection hit an unexpected issue.",
         "tailscale.tunRequired": "Tailscale requires TUN mode (userspace unsupported).",
-        "ai.updateFailed": "Couldn’t complete the update.",
     ]
 
     private static let rawKeys = """
@@ -50,8 +48,6 @@ extension AppLanguage {
     menu.unavailable
     menu.open
     menu.connectTailscale
-    menu.checkUpdates
-    menu.updateAvailable
     menu.quit
     status.connected
     status.ready
@@ -93,15 +89,7 @@ extension AppLanguage {
     footer.remoteUnlock
     footer.remoteUnlockHelp
     footer.launchAtLogin
-    update.downloading
-    update.verifying
-    update.installing
-    update.upToDateTitle
-    update.upToDateBody
-    update.ok
-    update.availableTitle
-    update.now
-    update.later
+    alert.ok
     ai.copy
     ai.copied
     devices.wake
@@ -124,6 +112,14 @@ extension AppLanguage {
     direct.pinHelpOff
     direct.pinHelpOn
     direct.rotateHelpPinned
+    footer.versionHelp
+    direct.codeTitle
+    direct.codeHelp
+    direct.copyCode
+    direct.copyAddress
+    direct.totpTitle
+    direct.totpHelp
+    direct.scanHelp
     """
 
     private static let rawTables: [(String, String)] = [
@@ -136,8 +132,6 @@ extension AppLanguage {
         {name} · Unavailable
         Open TailRemote…
         Connect to Tailscale
-        Check for Updates…
-        Update Available (v{version})…
         Quit TailRemote
         {count} connected
         Ready
@@ -179,15 +173,7 @@ extension AppLanguage {
         Remote unlock
         Allow typing your password remotely on the macOS Lock Screen
         Launch at login
-        Downloading v{version}… {pct}%
-        Verifying update…
-        Installing & restarting…
-        You’re up to date
-        TailRemote {version} is currently the newest version available.
         OK
-        Update Available (v{version})
-        Update Now
-        Later
         Copy for AI
         Copied · Paste to AI
         Wake
@@ -210,6 +196,14 @@ extension AppLanguage {
         Keep this access token when Direct Network is turned off and on again
         Token fixed · reused when you turn Direct Network back on · click to release
         Release the fixed token to generate a new one
+        Version {version} · this build never updates itself
+        Passcode
+        The 6-digit code changes every {period}s.
+        Copy Code
+        Copy Address
+        Two-step code
+        Viewers sign in with a 6-digit code generated from the QR code.
+        Scan with an authenticator app
         """),
         ("zh-Hans", """
         TailRemote · 仅本地
@@ -220,8 +214,6 @@ extension AppLanguage {
         {name} · 不可用
         打开 TailRemote…
         连接 Tailscale
-        检查更新…
-        发现新版本 (v{version})…
         退出 TailRemote
         {count} 个连接
         就绪
@@ -263,15 +255,7 @@ extension AppLanguage {
         远程解锁
         允许在 macOS 锁屏界面远程输入密码
         开机自启
-        正在下载 v{version}… {pct}%
-        正在校验安装包…
-        正在安装并重启…
-        已是最新版本
-        TailRemote {version} 已是当前最新版本。
         好
-        发现新版本 (v{version})
-        立即更新
-        稍后
         复制给 AI 排错
         已复制 · 粘贴给 AI
         唤醒
@@ -294,6 +278,14 @@ extension AppLanguage {
         固定后，关闭再打开直连网络仍使用当前口令
         口令已固定，关闭再打开都会沿用 · 点击解除固定
         解除固定后才能生成新口令
+        版本 {version} · 此版本不会自动更新
+        验证码
+        6 位验证码每 {period} 秒刷新一次。
+        复制验证码
+        复制地址
+        两步验证
+        访客使用扫码生成的 6 位验证码登录。
+        使用验证器 App 扫码
         """),
         ("zh-Hant", """
         TailRemote · 僅本機
@@ -304,8 +296,6 @@ extension AppLanguage {
         {name} · 無法使用
         開啟 TailRemote…
         連線至 Tailscale
-        檢查更新…
-        有新版本可用 (v{version})…
         結束 TailRemote
         {count} 個已連線
         就緒
@@ -347,15 +337,7 @@ extension AppLanguage {
         遠端解鎖
         允許在 macOS 鎖定畫面遠端輸入密碼
         登入時啟動
-        正在下載 v{version}… {pct}%
-        正在驗證更新…
-        正在安裝並重新啟動…
-        已是最新版本
-        TailRemote {version} 已是目前最新版本。
         好
-        有新版本可用 (v{version})
-        立即更新
-        稍後
         複製給 AI 診斷
         已複製 · 貼給 AI
         喚醒
@@ -378,6 +360,14 @@ extension AppLanguage {
         固定後，關閉再開啟直連網路仍使用目前權杖
         權杖已固定，關閉再開啟都會沿用 · 點擊解除固定
         解除固定後才能產生新權杖
+        版本 {version} · 此版本不會自動更新
+        驗證碼
+        6 位驗證碼每 {period} 秒更新一次。
+        複製驗證碼
+        複製位址
+        兩步驗證
+        訪客使用掃描 QR 碼產生的 6 位驗證碼登入。
+        使用驗證器 App 掃描
         """),
         ("ja", """
         TailRemote · ローカル
@@ -388,8 +378,6 @@ extension AppLanguage {
         {name} · 利用不可
         TailRemote を開く…
         Tailscale に接続
-        アップデートを確認…
-        アップデートあり (v{version})…
         TailRemote を終了
         {count} 件接続中
         準備完了
@@ -431,15 +419,7 @@ extension AppLanguage {
         リモートロック解除
         macOS のロック画面でリモートからのパスワード入力を許可
         ログイン時に起動
-        v{version} をダウンロード中… {pct}%
-        アップデートを検証中…
-        インストールして再起動中…
-        最新バージョンです
-        TailRemote {version} は現在最新です。
         OK
-        アップデートあり (v{version})
-        今すぐアップデート
-        後で
         AI 診断用にコピー
         コピー済み · AI に貼り付け
         スリープ解除
@@ -462,6 +442,14 @@ extension AppLanguage {
         固定すると接続を切り替えても同じトークンを使い続けます
         トークンは固定中 · 再度オンにしてもそのまま利用できます · クリックで解除
         固定を解除すると新しいトークンを作成できます
+        バージョン {version} · このビルドは自動更新されません
+        パスコード
+        6桁のコードは{period}秒ごとに変わります。
+        コードをコピー
+        アドレスをコピー
+        2段階コード
+        閲覧側はQRコードから生成された6桁のコードでサインインします。
+        認証アプリでQRコードをスキャン
         """),
         ("ko", """
         TailRemote · 로컬
@@ -472,8 +460,6 @@ extension AppLanguage {
         {name} · 사용 불가
         TailRemote 열기…
         Tailscale 연결
-        업데이트 확인…
-        업데이트 가능 (v{version})…
         TailRemote 종료
         {count}개 연결됨
         준비됨
@@ -515,15 +501,7 @@ extension AppLanguage {
         원격 잠금 해제
         macOS 잠금 화면에서 원격으로 암호 입력 허용
         로그인 시 실행
-        v{version} 다운로드 중… {pct}%
-        업데이트 검증 중…
-        설치 및 재시작 중…
-        최신 버전입니다
-        현재 최신 버전(TailRemote {version})을 사용 중입니다.
         확인
-        업데이트 가능 (v{version})
-        지금 업데이트
-        나중에
         AI용으로 복사
         복사됨 · AI에 붙여넣기
         깨우기
@@ -546,6 +524,14 @@ extension AppLanguage {
         고정하면 연결을 껐다 켜도 같은 토큰을 사용합니다
         토큰 고정 중 · 다시 켜도 그대로 사용됩니다 · 클릭하여 해제
         고정을 해제해야 새 토큰을 만들 수 있습니다
+        버전 {version} · 이 빌드는 자동으로 업데이트되지 않습니다
+        인증 코드
+        6자리 코드는 {period}초마다 변경됩니다.
+        코드 복사
+        주소 복사
+        2단계 코드
+        방문자는 QR 코드로 생성된 6자리 코드로 로그인합니다.
+        인증 앱으로 QR 코드 스캔
         """),
         ("de", """
         TailRemote · Lokal
@@ -556,8 +542,6 @@ extension AppLanguage {
         {name} · Nicht verfügbar
         TailRemote öffnen…
         Mit Tailscale verbinden
-        Nach Updates suchen…
-        Update verfügbar (v{version})…
         TailRemote beenden
         {count} verbunden
         Bereit
@@ -599,15 +583,7 @@ extension AppLanguage {
         Fernentsperrung
         Passworteingabe auf dem macOS-Sperrbildschirm erlauben
         Bei Anmeldung öffnen
-        v{version} wird geladen… {pct}%
-        Update wird überprüft…
-        Wird installiert & neu gestartet…
-        Auf dem neuesten Stand
-        TailRemote {version} ist die neueste Version.
         OK
-        Update verfügbar (v{version})
-        Jetzt aktualisieren
-        Später
         Für KI kopieren
         Kopiert · In KI einfügen
         Aufwecken
@@ -630,6 +606,14 @@ extension AppLanguage {
         Token behalten, wenn das Direktnetzwerk aus- und wieder eingeschaltet wird
         Token fixiert · wird nach dem Einschalten weiterverwendet · klicken zum Lösen
         Fixierung lösen, um ein neues Token zu erzeugen
+        Version {version} · dieser Build aktualisiert sich nie selbst
+        Code
+        Der 6-stellige Code wechselt alle {period} s.
+        Code kopieren
+        Adresse kopieren
+        2-Schritt-Code
+        Besucher melden sich mit einem 6-stelligen Code aus dem QR-Code an.
+        Mit Authenticator-App scannen
         """),
         ("fr", """
         TailRemote · Local
@@ -640,8 +624,6 @@ extension AppLanguage {
         {name} · Indisponible
         Ouvrir TailRemote…
         Se connecter à Tailscale
-        Rechercher des mises à jour…
-        Mise à jour disponible (v{version})…
         Quitter TailRemote
         {count} connecté(s)
         Prêt
@@ -683,15 +665,7 @@ extension AppLanguage {
         Déverrouillage à distance
         Autoriser la saisie du mot de passe à distance sur l’écran verrouillé
         Ouvrir avec la session
-        Téléchargement de v{version}… {pct}\u{00A0}%
-        Vérification…
-        Installation et redémarrage…
-        À jour
-        TailRemote {version} est la dernière version disponible.
         OK
-        Mise à jour disponible (v{version})
-        Mettre à jour
-        Plus tard
         Copier pour l’IA
         Copié · Coller dans l’IA
         Réveiller
@@ -714,6 +688,14 @@ extension AppLanguage {
         Conserver ce jeton quand le réseau direct est éteint puis rallumé
         Jeton épinglé · réutilisé quand vous le rallumez · cliquer pour libérer
         Libérez le jeton épinglé pour en générer un nouveau
+        Version {version} · cette build ne se met jamais à jour seule
+        Code
+        Le code à 6 chiffres change toutes les {period} s.
+        Copier le code
+        Copier l'adresse
+        Code à deux facteurs
+        Les visiteurs se connectent avec un code à 6 chiffres généré par le QR code.
+        Scanner avec une application d'authentification
         """),
         ("es", """
         TailRemote · Local
@@ -724,8 +706,6 @@ extension AppLanguage {
         {name} · No disponible
         Abrir TailRemote…
         Conectar a Tailscale
-        Buscar actualizaciones…
-        Actualización disponible (v{version})…
         Salir de TailRemote
         {count} conectado(s)
         Listo
@@ -767,15 +747,7 @@ extension AppLanguage {
         Desbloqueo remoto
         Permitir escribir la contraseña a distancia en la pantalla de bloqueo de macOS
         Abrir al iniciar sesión
-        Descargando v{version}… {pct}%
-        Verificando actualización…
-        Instalando y reiniciando…
-        Estás al día
-        TailRemote {version} es la versión más reciente.
         Aceptar
-        Actualización disponible (v{version})
-        Actualizar ahora
-        Más tarde
         Copiar para IA
         Copiado · Pegar en IA
         Despertar
@@ -798,6 +770,14 @@ extension AppLanguage {
         Mantén este token al apagar y encender la red directa
         Token fijado · se reutiliza al volver a activarlo · haz clic para liberarlo
         Libera el token fijado para generar uno nuevo
+        Versión {version} · esta versión nunca se actualiza sola
+        Código
+        El código de 6 dígitos cambia cada {period} s.
+        Copiar código
+        Copiar dirección
+        Código en dos pasos
+        Los visitantes inician sesión con un código de 6 dígitos generado desde el código QR.
+        Escanear con una app de autenticación
         """),
         ("pt", """
         TailRemote · Local
@@ -808,8 +788,6 @@ extension AppLanguage {
         {name} · Indisponível
         Abrir TailRemote…
         Conectar ao Tailscale
-        Verificar atualizações…
-        Atualização disponível (v{version})…
         Encerrar TailRemote
         {count} conectado(s)
         Pronto
@@ -851,15 +829,7 @@ extension AppLanguage {
         Desbloqueio remoto
         Permitir digitar sua senha na tela bloqueada do macOS
         Abrir ao iniciar sessão
-        Baixando v{version}… {pct}%
-        Verificando atualização…
-        Instalando e reiniciando…
-        Tudo atualizado
-        TailRemote {version} já é a versão mais recente.
         OK
-        Atualização disponível (v{version})
-        Atualizar agora
-        Mais tarde
         Copiar para IA
         Copiado · Cole na IA
         Acordar
@@ -882,6 +852,14 @@ extension AppLanguage {
         Manter este token ao desligar e ligar a rede direta
         Token fixado · reutilizado ao reativar · clique para liberar
         Liberte o token fixado para gerar um novo
+        Versão {version} · esta versão nunca se atualiza sozinha
+        Código
+        O código de 6 dígitos muda a cada {period} s.
+        Copiar código
+        Copiar endereço
+        Código em duas etapas
+        Os visitantes entram com um código de 6 dígitos gerado pelo código QR.
+        Escanear com um app de autenticação
         """),
     ]
 }

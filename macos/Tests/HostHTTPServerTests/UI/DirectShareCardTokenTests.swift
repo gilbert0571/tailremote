@@ -35,7 +35,6 @@ final class DirectShareCardTokenTests: XCTestCase {
             directCopied: false,
             shareTab: .direct,
             aiCopiedTarget: nil,
-            updaterState: .idle,
             appVersion: "dev"
         )
     }

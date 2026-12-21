@@ -27,13 +27,8 @@ enum TailRemoteApp {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let host = HostController()
-    private let updater: AppUpdater
     var statusItem: NSStatusItem!
 
-    init(updater: AppUpdater? = nil) {
-        self.updater = updater ?? .shared
-        super.init()
-    }
     private var server: HostHTTPServer!
     private var startupError: String?
     private var peers: [DesktopPeer] = []
@@ -187,7 +182,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     catch { self.host.displayError = error.localizedDescription }
                     self.mainWindow?.model.refreshLocal()
                 }
-                self.updater.startAutomaticChecks()
                 self.startTailnetObservers()
                 await self.connectTailnet()
             } catch {
@@ -364,36 +358,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if host.networkError != nil {
             menu.addItem(withTitle: AppLanguage.t("menu.connectTailscale"), action: #selector(connectAgain), keyEquivalent: "").target = self
         }
-        let updateTitle: String?
-        switch updater.state {
-        case .available(let release):
-            updateTitle = AppLanguage.t("menu.updateAvailable", ["version": release.version])
-        case .downloading(let version, let progress):
-            updateTitle = AppLanguage.t("update.downloading", ["version": version, "pct": "\(Int(progress * 100))"])
-        case .verifying:
-            updateTitle = AppLanguage.t("update.verifying")
-        case .installing:
-            updateTitle = AppLanguage.t("update.installing")
-        case .idle, .checking, .error:
-            updateTitle = nil
-        }
-        if let updateTitle {
-            menu.addItem(withTitle: updateTitle, action: #selector(checkForUpdates), keyEquivalent: "").target = self
-        }
         menu.addItem(.separator())
         menu.addItem(withTitle: AppLanguage.t("menu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-    }
-
-    @objc private func checkForUpdates() {
-        showMainWindow(refreshPeers: false)
-        switch updater.state {
-        case .available(let release):
-            updater.presentAvailableUpdate(release)
-        case .idle, .error:
-            updater.checkForUpdates(manual: true)
-        case .checking, .downloading, .verifying, .installing:
-            break
-        }
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -661,7 +627,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if mainWindow == nil {
             let model = HubViewModel(
                 host: host,
-                updater: updater,
                 onSyncTailnet: { [weak self] done in
                     Task {
                         await self?.syncTailnetStatus()

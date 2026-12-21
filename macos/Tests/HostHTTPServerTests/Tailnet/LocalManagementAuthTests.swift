@@ -77,7 +77,7 @@ final class LocalManagementAuthTests: XCTestCase {
             403
         )
         XCTAssertEqual(
-            try send(port: port, path: "/api/update/check", method: "POST", headers: ["Origin": origin], body: Data("{}".utf8)).status,
+            try send(port: port, path: "/api/wake", method: "POST", headers: ["Origin": origin], body: Data("{}".utf8)).status,
             403
         )
 

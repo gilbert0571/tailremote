@@ -190,11 +190,6 @@ export function initOverlay({
   reveal,
   load,
 } = {}) {
-  let hostUpdating = false;
-  let completedUpdateVersion = sessionStorage.getItem('tailremote-updated-version');
-  sessionStorage.removeItem('tailremote-updated-version');
-  let updatePollTimer;
-  let updatePollGeneration = 0;
   let hudTimer;
   let hudPrev = null;
   let hudPath = '';
@@ -233,9 +228,6 @@ export function initOverlay({
     return hostCauseProbeInFlight;
   };
 
-  const clearCompletedUpdateVersion = () => {
-    completedUpdateVersion = null;
-  };
 
   const subscribeRtcStats = (listener) => {
     statsListeners.add(listener);
@@ -255,67 +247,6 @@ export function initOverlay({
     }
   };
 
-  const receiveHostUpdate = (update) => {
-    const panels = getPanels();
-    panels.refreshUpdate(update);
-    if (hostUpdating && ['error', 'available', 'idle'].includes(update?.state)) {
-      hostUpdating = false;
-      ++updatePollGeneration;
-      clearTimeout(updatePollTimer);
-      sessionStorage.removeItem('tailremote-updated-version');
-      completedUpdateVersion = null;
-      const session = getCurrent();
-      if (session?.pc.connectionState === 'connected') {
-        $('connection').hidden = true;
-        $('connectionSub').hidden = true;
-        session.armFirstFrameWatchdog?.();
-      } else showConnection(t('update.failed'), true, {
-        context: 'Host update',
-        error: update.error || 'Update failed',
-      });
-      if (update.state === 'error') getTransfer().showToast(update.error || t('update.failed'), 5000);
-      return;
-    }
-    if (update?.state !== 'installing' || hostUpdating) return;
-    panels.closePanel();
-    sessionStorage.setItem('tailremote-updated-version', update.available || '');
-    showConnection(t('update.reconnectingTitle', { version: update.available || '' }));
-    hostUpdating = true;
-    $('connectionSub').textContent = t('update.reconnectingSub');
-    $('connectionSub').hidden = false;
-    const expectedVersion = update.available;
-    const pollGeneration = ++updatePollGeneration;
-    const deadline = Date.now() + 45000;
-    const poll = async () => {
-      if (!hostUpdating || pollGeneration !== updatePollGeneration) return;
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) {
-        hostUpdating = false;
-        showConnection(t('conn.lost'), true, {
-          context: 'Host update reconnect',
-          error: 'Timed out waiting for host after update',
-        });
-        return;
-      }
-      try {
-        const response = await fetch('/api/status', { cache: 'no-store', signal: AbortSignal.timeout(Math.min(remaining, 2000)) });
-        if (!hostUpdating || pollGeneration !== updatePollGeneration) return;
-        if (response.ok) {
-          const status = await response.json();
-          if (!hostUpdating || pollGeneration !== updatePollGeneration) return;
-          if (expectedVersion && status.update?.current === expectedVersion) {
-            location.reload();
-            return;
-          }
-          receiveHostUpdate(status.update);
-        }
-      } catch {}
-      if (hostUpdating && pollGeneration === updatePollGeneration) {
-        updatePollTimer = setTimeout(poll, Math.min(350, Math.max(0, deadline - Date.now())));
-      }
-    };
-    updatePollTimer = setTimeout(poll, 400);
-  };
 
   function setRevealNetState(state) {
     const bar = $('revealBar');
@@ -526,7 +457,6 @@ export function initOverlay({
   }
 
   const showConnection = (title, failed = false, aiDiag = null) => {
-    if (hostUpdating) return;
     const seq = ++connectionShowSeq;
     $('connectionSub').hidden = true;
     clearConnectOverlay();
@@ -552,7 +482,7 @@ export function initOverlay({
       void refreshRtcStats?.();
       if (shouldProbeHostCaptureCause(aiDiag)) {
         void probeHostCaptureCause(true).then((cause) => {
-          if (seq !== connectionShowSeq || hostUpdating || $('connection').hidden || !$('connection').classList.contains('failed')) return;
+          if (seq !== connectionShowSeq || $('connection').hidden || !$('connection').classList.contains('failed')) return;
           if (!cause) return;
           $('connectionTitle').textContent = cause.message;
           $('dataSaverButton').hidden = true;
@@ -582,7 +512,7 @@ export function initOverlay({
   const startSlowConnectDiag = (curSession) => {
     clearSlowConnect();
     const updateDiag = async () => {
-      if (hostUpdating || getCurrent() !== curSession || $('connection').hidden || $('connection').classList.contains('failed')) {
+      if (getCurrent() !== curSession || $('connection').hidden || $('connection').classList.contains('failed')) {
         clearSlowConnect();
         return;
       }
@@ -591,13 +521,13 @@ export function initOverlay({
       const pkts = diag?.packetsReceived || 0;
       const decoded = diag?.framesDecoded || 0;
       const codecMime = diag?.codec || '';
-      if (hostUpdating || getCurrent() !== curSession || $('connection').hidden || $('connection').classList.contains('failed')) return;
+      if (getCurrent() !== curSession || $('connection').hidden || $('connection').classList.contains('failed')) return;
       const sub = $('connectionSub');
       if (ice !== 'connected' && ice !== 'completed') {
         sub.textContent = t('conn.diagIce');
       } else if (pkts === 0) {
         const cause = await probeHostCaptureCause();
-        if (hostUpdating || getCurrent() !== curSession || $('connection').hidden || $('connection').classList.contains('failed')) return;
+        if (getCurrent() !== curSession || $('connection').hidden || $('connection').classList.contains('failed')) return;
         if (cause) {
           sub.textContent = cause.message;
           sub.hidden = false;
@@ -688,14 +618,6 @@ export function initOverlay({
   });
 
   activeOverlay = {
-    get hostUpdating() {
-      return hostUpdating;
-    },
-    get completedUpdateVersion() {
-      return completedUpdateVersion;
-    },
-    clearCompletedUpdateVersion,
-    receiveHostUpdate,
     refreshHud,
     resetWeakNetworkDetector,
     showConnection,

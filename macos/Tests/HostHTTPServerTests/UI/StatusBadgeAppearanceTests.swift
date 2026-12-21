@@ -79,7 +79,6 @@ final class StatusBadgeAppearanceTests: XCTestCase {
             directCopied: false,
             shareTab: .direct,
             aiCopiedTarget: nil,
-            updaterState: .idle,
             appVersion: "2.2.0"
         )
     }
