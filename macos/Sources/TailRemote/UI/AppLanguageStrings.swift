@@ -115,6 +115,7 @@ extension AppLanguage {
     footer.versionHelp
     direct.codeTitle
     direct.codeHelp
+    direct.codeCopyHelp
     direct.copyCode
     direct.copyAddress
     direct.totpTitle
@@ -199,6 +200,7 @@ extension AppLanguage {
         Version {version} · this build never updates itself
         Passcode
         The 6-digit code changes every {period}s.
+        Click to copy the code.
         Copy Code
         Copy Address
         Two-step code
@@ -281,6 +283,7 @@ extension AppLanguage {
         版本 {version} · 此版本不会自动更新
         验证码
         6 位验证码每 {period} 秒刷新一次。
+        点击复制验证码。
         复制验证码
         复制地址
         两步验证
@@ -363,6 +366,7 @@ extension AppLanguage {
         版本 {version} · 此版本不會自動更新
         驗證碼
         6 位驗證碼每 {period} 秒更新一次。
+        點擊複製驗證碼。
         複製驗證碼
         複製位址
         兩步驗證
@@ -445,6 +449,7 @@ extension AppLanguage {
         バージョン {version} · このビルドは自動更新されません
         パスコード
         6桁のコードは{period}秒ごとに変わります。
+        クリックしてコードをコピー。
         コードをコピー
         アドレスをコピー
         2段階コード
@@ -527,6 +532,7 @@ extension AppLanguage {
         버전 {version} · 이 빌드는 자동으로 업데이트되지 않습니다
         인증 코드
         6자리 코드는 {period}초마다 변경됩니다.
+        클릭하여 코드를 복사합니다.
         코드 복사
         주소 복사
         2단계 코드
@@ -609,6 +615,7 @@ extension AppLanguage {
         Version {version} · dieser Build aktualisiert sich nie selbst
         Code
         Der 6-stellige Code wechselt alle {period} s.
+        Klicken, um den Code zu kopieren.
         Code kopieren
         Adresse kopieren
         2-Schritt-Code
@@ -691,6 +698,7 @@ extension AppLanguage {
         Version {version} · cette build ne se met jamais à jour seule
         Code
         Le code à 6 chiffres change toutes les {period} s.
+        Cliquez pour copier le code.
         Copier le code
         Copier l'adresse
         Code à deux facteurs
@@ -773,6 +781,7 @@ extension AppLanguage {
         Versión {version} · esta versión nunca se actualiza sola
         Código
         El código de 6 dígitos cambia cada {period} s.
+        Haz clic para copiar el código.
         Copiar código
         Copiar dirección
         Código en dos pasos
@@ -855,6 +864,7 @@ extension AppLanguage {
         Versão {version} · esta versão nunca se atualiza sozinha
         Código
         O código de 6 dígitos muda a cada {period} s.
+        Clique para copiar o código.
         Copiar código
         Copiar endereço
         Código em duas etapas

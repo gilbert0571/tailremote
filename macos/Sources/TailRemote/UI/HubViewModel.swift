@@ -571,13 +571,8 @@ final class HubViewModel {
         }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(directTOTPCode, forType: .string)
-        directCopied = true
-        directCopyResetWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            self?.directCopied = false
-        }
-        directCopyResetWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
+        // The code pill flashes its own confirmation: the address button must keep saying
+        // "copy address", otherwise the two copies look like the same action.
     }
 
 

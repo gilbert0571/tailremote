@@ -586,7 +586,7 @@ final class DirectShareCard: NSObject {
     private let rotateButton = ModernButton(variant: .icon, compact: false, leadingSymbol: "arrow.clockwise")
     let codePill = HubActionControl()
     private let codeCaptionLabel = HubTheme.makeLabel("", size: 11, weight: .medium, color: .secondaryLabelColor)
-    private let codeValueLabel = HubTheme.makeLabel("", size: 15, weight: .semibold, monospaced: true)
+    private let codeValueLabel = HubTheme.makeLabel("", size: 13, weight: .semibold, monospaced: true)
     private let codeTimerLabel = HubTheme.makeLabel("", size: 11, weight: .medium, monospaced: true, color: .secondaryLabelColor)
     private let totpCaptionLabel = HubTheme.makeLabel("", size: 12.5, color: .secondaryLabelColor)
     private let totpSwitch = NSSwitch()
@@ -594,14 +594,26 @@ final class DirectShareCard: NSObject {
     private let aiRow = HubTheme.makeStack(orientation: .horizontal, alignment: .centerY, spacing: 8)
     private var qrBadge = QRCodeBadge()
 
+    // The window is a fixed 500 pt wide and the QR badge sits next to the controls, so the token
+    // row needs a hard floor: the token, the masked rolling code and its countdown must never be
+    // squeezed away. The floor is measured from the labels (see refreshTokenRowWidth) but never
+    // allowed past the room the card actually has left.
+    static let rotateButtonWidth: CGFloat = 30
+    static let tokenRowSpacing: CGFloat = 6
+    static let tokenPillMinWidth: CGFloat = 88
+    static let codePillMinWidth: CGFloat = 136
+    static let tokenRowMaxFloor: CGFloat = 286
+
     private var currentInterfaces: [DirectNetworkInterface] = []
     private var selectedInterfaceAddress: String?
     private var currentPort: UInt16 = DirectNetworkConfig.defaultPort
     private var currentToken: String = ""
     private var currentTokenPinned = false
     private var currentTOTPEnabled = true
+    private var codeCopiedAt: Date?
     private var portPopover: NSPopover?
     private var tokenPopover: NSPopover?
+    private var tokenRowWidthFloor: NSLayoutConstraint?
 
     override init() {
         super.init()
@@ -678,12 +690,13 @@ final class DirectShareCard: NSObject {
         tokenCaptionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         tokenValueLabel.lineBreakMode = .byTruncatingMiddle
         tokenValueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let tokenStack = HubTheme.makeStack([tokenCaptionLabel, tokenValueLabel], orientation: .horizontal, alignment: .centerY, spacing: 6)
+        let tokenStack = HubTheme.makeStack([tokenCaptionLabel, tokenValueLabel], orientation: .horizontal, alignment: .centerY, spacing: 5)
         tokenPill.addSubview(tokenStack)
-        tokenStack.pinEdges(to: tokenPill, horizontal: 7, vertical: 2)
+        tokenStack.pinEdges(to: tokenPill, horizontal: 6, vertical: 2)
         tokenPill.hoverLabel = tokenValueLabel
         tokenPill.hoverFill = (.labelColor, 0.06, 0.11)
         tokenPill.widthAnchor.constraint(lessThanOrEqualToConstant: 232).isActive = true
+        tokenPill.widthAnchor.constraint(greaterThanOrEqualToConstant: DirectShareCard.tokenPillMinWidth).isActive = true
         tokenPill.onClick = { [weak self] in self?.toggleTokenPopover() }
 
         copyButton.onClick = { [weak self] in self?.onCopyLink?() }
@@ -691,14 +704,18 @@ final class DirectShareCard: NSObject {
         pinButton.onClick = { [weak self] in self?.onSetTokenPinned?(!(self?.currentTokenPinned ?? false)) }
         rotateButton.customAccessibilityLabel = AppLanguage.shared.t("direct.rotateHelp")
         rotateButton.setContentHuggingPriority(.required, for: .horizontal)
+        rotateButton.setStableWidth(forTitles: [], minWidth: DirectShareCard.rotateButtonWidth)
         rotateButton.onClick = { [weak self] in self?.onRotateToken?() }
 
         let tokenRow = HubTheme.makeStack(
-            [tokenPill, rotateButton, HubTheme.makeSpacer(minWidth: 8, priority: .init(1))],
+            [tokenPill, rotateButton, codePill, HubTheme.makeSpacer(priority: .init(1))],
             orientation: .horizontal,
             alignment: .centerY,
-            spacing: 8
+            spacing: DirectShareCard.tokenRowSpacing
         )
+        let rowFloor = tokenRow.widthAnchor.constraint(greaterThanOrEqualToConstant: 200)
+        rowFloor.isActive = true
+        tokenRowWidthFloor = rowFloor
         let buttonRow = HubTheme.makeStack([copyButton, pinButton], orientation: .horizontal, alignment: .centerY, spacing: 8)
 
         codePill.wantsLayer = true
@@ -706,27 +723,25 @@ final class DirectShareCard: NSObject {
         codePill.isPill = true
         codePill.tracksHover = true
         codePill.customAccessibilityLabel = AppLanguage.shared.t("direct.codeTitle")
-        codeCaptionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        codeValueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        codeTimerLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        codeCaptionLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        codeValueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        codeTimerLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         let codeStack = HubTheme.makeStack(
             [codeCaptionLabel, codeValueLabel, codeTimerLabel],
             orientation: .horizontal,
             alignment: .centerY,
-            spacing: 8
+            spacing: 5
         )
         codePill.addSubview(codeStack)
-        codeStack.pinEdges(to: codePill, horizontal: 9, vertical: 5)
+        codeStack.pinEdges(to: codePill, horizontal: 6, vertical: 5)
         codePill.hoverLabel = codeValueLabel
         codePill.hoverFill = (.labelColor, 0.06, 0.11)
-        codePill.onClick = { [weak self] in self?.onCopyCode?() }
-
-        let codeRow = HubTheme.makeStack(
-            [codePill, HubTheme.makeSpacer(minWidth: 8, priority: .init(1))],
-            orientation: .horizontal,
-            alignment: .centerY,
-            spacing: 8
-        )
+        codePill.widthAnchor.constraint(greaterThanOrEqualToConstant: DirectShareCard.codePillMinWidth).isActive = true
+        codePill.onClick = { [weak self] in
+            guard let self else { return }
+            self.codeCopiedAt = Date()
+            self.onCopyCode?()
+        }
 
         totpSwitch.controlSize = .small
         totpSwitch.translatesAutoresizingMaskIntoConstraints = false
@@ -741,13 +756,13 @@ final class DirectShareCard: NSObject {
         )
 
         let leftControls = HubTheme.makeStack(
-            [noInterfaceLabel, interfacePicker, tokenRow, codeRow, buttonRow, totpRow],
+            [noInterfaceLabel, interfacePicker, tokenRow, buttonRow, totpRow],
             orientation: .vertical,
             alignment: .width,
             spacing: 12
         )
         leftControls.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        let bodyRow = HubTheme.makeStack([leftControls, HubTheme.makeSpacer(minWidth: 8, priority: .init(1)), qrBadge.view], orientation: .horizontal, alignment: .centerY, spacing: 14)
+        let bodyRow = HubTheme.makeStack([leftControls, HubTheme.makeSpacer(minWidth: 4, priority: .init(1)), qrBadge.view], orientation: .horizontal, alignment: .centerY, spacing: 14)
 
         expandedStack.addArrangedSubview(HubTheme.makeDivider(alpha: 0.45))
         expandedStack.addArrangedSubview(bodyRow)
@@ -823,14 +838,15 @@ final class DirectShareCard: NSObject {
 
         codePill.isHidden = !totpOn
         if totpOn {
-            let code = state.directTOTPCode
-            codeCaptionLabel.stringValue = lang.t("direct.codeTitle")
-            codeValueLabel.stringValue = code.isEmpty ? "······" : code
+            let justCopied = codeCopiedAt.map { Date().timeIntervalSince($0) < 1.6 } ?? false
+            codeCaptionLabel.stringValue = justCopied ? lang.t("share.copied") : lang.t("direct.codeTitle")
+            codeValueLabel.stringValue = "······"
             codeTimerLabel.stringValue = String(format: "\u{21BB} %02ds", max(0, min(99, state.directTOTPSecondsLeft)))
-            let codeHelp = lang.t("direct.codeHelp", ["period": String(TOTP.period)])
+            let codeHelp = lang.t("direct.codeHelp", ["period": String(TOTP.period)]) + " " + lang.t("direct.codeCopyHelp")
             codePill.toolTip = codeHelp
             codePill.customAccessibilityLabel = codeHelp
-            codePill.customAccessibilityValue = code
+            codePill.customAccessibilityValue = "······"
+            codePill.isEnabled = !state.directTOTPCode.isEmpty
             let addressTitle = lang.t("direct.copyAddress")
             configureCopyButton(copyButton, copied: state.directCopied, lang: lang, title: addressTitle, leadingSymbol: "link")
             copyButton.isEnabled = (shareURL != nil)
@@ -867,6 +883,28 @@ final class DirectShareCard: NSObject {
         rotateButton.isEnabled = !state.directTokenPinned
         qrBadge.setPreferredSize(totpOn ? 128 : QRCodeBadge.badgeSize)
         qrBadge.update(url: state.directQRURL)
+        refreshTokenRowWidth()
+    }
+
+    // The token row lives next to the QR badge inside a fixed-width window, so its floor is
+    // measured from the labels that are actually on screen instead of hard-coded per language.
+    private func refreshTokenRowWidth() {
+        let tokenText = ceil(tokenCaptionLabel.intrinsicContentSize.width)
+            + min(ceil(tokenValueLabel.intrinsicContentSize.width), 170)
+            + 17
+        let tokenPillWidth = min(232, max(DirectShareCard.tokenPillMinWidth, tokenText))
+        var codePillWidth: CGFloat = 0
+        if !codePill.isHidden {
+            let codeText = ceil(codeCaptionLabel.intrinsicContentSize.width)
+                + ceil(codeValueLabel.intrinsicContentSize.width)
+                + ceil(codeTimerLabel.intrinsicContentSize.width)
+                + 22
+            codePillWidth = max(DirectShareCard.codePillMinWidth, codeText)
+        }
+        let spacing = codePill.isHidden ? DirectShareCard.tokenRowSpacing : DirectShareCard.tokenRowSpacing * 2
+        // A few points of slack so label rounding never turns a caption into an ellipsis.
+        let needed = tokenPillWidth + DirectShareCard.rotateButtonWidth + codePillWidth + spacing + 6
+        tokenRowWidthFloor?.constant = min(DirectShareCard.tokenRowMaxFloor, max(200, needed))
     }
 
     @objc private func switchToggled(_ sender: NSSwitch) {

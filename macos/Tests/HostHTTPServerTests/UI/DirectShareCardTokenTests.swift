@@ -80,7 +80,7 @@ final class DirectShareCardTokenTests: XCTestCase {
         XCTAssertTrue(card.tokenPill.isPill)
     }
 
-    func testTOTPModeShowsRollingCodeWithFixedCountdownAndCopyAddress() throws {
+    func testTOTPModeHidesTheRollingCodeAndCopiesTheAddress() throws {
         let card = makeCard()
         let lang = AppLanguage.shared
         let code = try XCTUnwrap(TOTP.currentCode(token: "MYROOM24"))
@@ -95,12 +95,15 @@ final class DirectShareCardTokenTests: XCTestCase {
             }
         }
         walk(card.view)
-        XCTAssertTrue(labels.contains(code), "the rolling passcode should be visible in the card")
+        XCTAssertFalse(labels.contains(code), "the card must never print the rolling passcode")
+        XCTAssertTrue(labels.contains("······"), "the passcode stays masked until it is copied")
         XCTAssertTrue(labels.contains(lang.t("direct.codeTitle")))
         XCTAssertTrue(
             labels.contains { $0.range(of: "^\u{21BB} \\d{2}s$", options: .regularExpression) != nil },
             "the countdown stays two digits wide so the pill never jitters"
         )
+        XCTAssertEqual(card.codePill.customAccessibilityValue as? String, "······")
+        XCTAssertTrue((card.codePill.toolTip ?? "").contains(lang.t("direct.codeCopyHelp")))
 
         var buttons: [ModernButton] = []
         collectButtons(card.view, into: &buttons)
@@ -118,18 +121,134 @@ final class DirectShareCardTokenTests: XCTestCase {
         )
     }
 
-    func testRollingCodeRowFollowsTheTokenRow() throws {
+    func testCodePillSitsOnTheTokenRowAndCopiesOnClick() throws {
         let card = makeCard()
-        card.update(state: makeState(token: "MYROOM24", pinned: true, totp: true, code: "123456"), lang: AppLanguage.shared)
+        let lang = AppLanguage.shared
+        card.update(state: makeState(token: "MYROOM24", pinned: true, totp: true, code: "123456"), lang: lang)
 
-        let tokenRow = try XCTUnwrap(card.tokenPill.superview)
-        let codeRow = try XCTUnwrap(card.codePill.superview)
-        let stack = try XCTUnwrap(tokenRow.superview as? NSStackView)
-        XCTAssertTrue(stack === codeRow.superview, "both rows live in the same column")
+        let row = try XCTUnwrap(card.tokenPill.superview)
+        XCTAssertTrue(row === card.codePill.superview, "the code pill shares the token row")
+        let stack = try XCTUnwrap(row as? NSStackView)
+        let tokenIndex = try XCTUnwrap(stack.arrangedSubviews.firstIndex(of: card.tokenPill))
+        let codeIndex = try XCTUnwrap(stack.arrangedSubviews.firstIndex(of: card.codePill))
+        XCTAssertLessThan(tokenIndex, codeIndex, "the code pill follows the token pill on the same line")
 
-        let tokenIndex = try XCTUnwrap(stack.arrangedSubviews.firstIndex(of: tokenRow))
-        let codeIndex = try XCTUnwrap(stack.arrangedSubviews.firstIndex(of: codeRow))
-        XCTAssertLessThan(tokenIndex, codeIndex, "the rolling code sits right after the token")
+        var copied = false
+        card.onCopyCode = { copied = true }
+        card.codePill.performPrimaryAction()
+        XCTAssertTrue(copied, "clicking the pill copies the passcode")
+
+        card.update(state: makeState(token: "MYROOM24", pinned: true, totp: true, code: "123456"), lang: lang)
+        var labels: [String] = []
+        func walk(_ view: NSView) {
+            for subview in view.subviews {
+                if let field = subview as? NSTextField, !field.stringValue.isEmpty { labels.append(field.stringValue) }
+                walk(subview)
+            }
+        }
+        walk(card.view)
+        XCTAssertTrue(labels.contains(lang.t("share.copied")), "the pill confirms the copy without revealing the code")
+        XCTAssertFalse(labels.contains("123456"))
+    }
+
+    private func makeWindowedCard(width: CGFloat = HubTheme.windowWidth - 68) -> (DirectShareCard, NSWindow) {
+        // 500 pt window - 18 pt body insets - 16 pt card padding = the width the card really gets.
+        let card = makeCard()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: 460),
+            styleMask: [.titled, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView!.addSubview(card.view)
+        NSLayoutConstraint.activate([
+            card.view.leadingAnchor.constraint(equalTo: window.contentView!.leadingAnchor),
+            card.view.trailingAnchor.constraint(equalTo: window.contentView!.trailingAnchor),
+            card.view.topAnchor.constraint(equalTo: window.contentView!.topAnchor),
+        ])
+        return (card, window)
+    }
+
+    private func assertNoEllipsis(_ pill: NSView, file: StaticString = #filePath, line: UInt = #line) {
+        var fields: [NSTextField] = []
+        func walk(_ host: NSView) {
+            for subview in host.subviews {
+                if let field = subview as? NSTextField, !field.stringValue.isEmpty { fields.append(field) }
+                walk(subview)
+            }
+        }
+        walk(pill)
+        XCTAssertFalse(fields.isEmpty, "the pill needs labels to measure")
+        for field in fields {
+            XCTAssertGreaterThanOrEqual(
+                field.frame.width,
+                field.intrinsicContentSize.width - 0.5,
+                "\(field.stringValue) must not be truncated",
+                file: file,
+                line: line
+            )
+        }
+    }
+
+    private func labelWidths(in view: NSView, matching: (String) -> Bool) -> [CGFloat] {
+        var widths: [CGFloat] = []
+        func walk(_ host: NSView) {
+            for subview in host.subviews {
+                if let field = subview as? NSTextField, matching(field.stringValue) { widths.append(field.frame.width) }
+                walk(subview)
+            }
+        }
+        walk(view)
+        return widths
+    }
+
+    func testTokenRowStaysReadableBesideTheQRBadge() throws {
+        let previousCode = AppLanguage.shared.overrideCode
+        AppLanguage.shared.overrideCode = "zh-Hans"
+        defer { AppLanguage.shared.overrideCode = previousCode }
+        let lang = AppLanguage.shared
+        let lan = DirectNetworkInterface(name: "en0", address: "192.168.60.35", label: "LAN · 192.168.60.35")
+        let (card, window) = makeWindowedCard()
+        card.update(
+            state: makeState(token: "A3K9M7", pinned: true, totp: true, code: "123456", secondsLeft: 14, interfaces: [lan]),
+            lang: lang
+        )
+        window.layoutIfNeeded()
+
+        let row = try XCTUnwrap(card.tokenPill.superview)
+        XCTAssertGreaterThanOrEqual(row.frame.width, 260, "the token row keeps its floor next to the QR badge")
+        XCTAssertLessThanOrEqual(row.frame.width, DirectShareCard.tokenRowMaxFloor, "the row never crowds out the QR badge")
+        XCTAssertGreaterThanOrEqual(card.tokenPill.frame.width, 88, "the token pill keeps room for the code")
+        XCTAssertGreaterThanOrEqual(card.codePill.frame.width, 136, "the masked passcode and its countdown keep room")
+        XCTAssertLessThanOrEqual(card.tokenPill.frame.width, 232)
+
+        let maskWidths = labelWidths(in: card.view) { $0 == "······" }
+        XCTAssertTrue(maskWidths.allSatisfy { $0 > 30 }, "the mask is visible, not squeezed to a sliver")
+        let timerWidths = labelWidths(in: card.view) { $0.range(of: "^↻ \\d{2}s$", options: .regularExpression) != nil }
+        XCTAssertFalse(timerWidths.isEmpty)
+        XCTAssertTrue(timerWidths.allSatisfy { $0 > 20 }, "the countdown stays readable")
+        let tokenWidths = labelWidths(in: card.view) { $0 == "A3K9M7" }
+        XCTAssertTrue(tokenWidths.allSatisfy { $0 > 30 }, "the token stays readable on the same line")
+        assertNoEllipsis(card.tokenPill)
+        assertNoEllipsis(card.codePill)
+    }
+
+    func testLongTokenTruncatesWithoutCrushingTheCodePill() throws {
+        let previousCode = AppLanguage.shared.overrideCode
+        AppLanguage.shared.overrideCode = "zh-Hans"
+        defer { AppLanguage.shared.overrideCode = previousCode }
+        let lang = AppLanguage.shared
+        let lan = DirectNetworkInterface(name: "en0", address: "192.168.60.35", label: "LAN · 192.168.60.35")
+        let (card, window) = makeWindowedCard()
+        card.update(
+            state: makeState(token: "ABCDEFGHIJKLMNOP", pinned: true, totp: true, code: "123456", interfaces: [lan]),
+            lang: lang
+        )
+        window.layoutIfNeeded()
+
+        XCTAssertGreaterThanOrEqual(card.tokenPill.frame.width, 88)
+        XCTAssertLessThanOrEqual(card.tokenPill.frame.width, 232)
+        XCTAssertGreaterThanOrEqual(card.codePill.frame.width, 136, "a long token must not steal the passcode pill")
     }
 
     func testPinnedTokenDisablesRotateAndKeepsLabeledPinButton() throws {
