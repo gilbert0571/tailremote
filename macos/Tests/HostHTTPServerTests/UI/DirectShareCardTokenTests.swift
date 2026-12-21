@@ -4,7 +4,7 @@ import XCTest
 
 @MainActor
 final class DirectShareCardTokenTests: XCTestCase {
-    private func makeState(token: String, pinned: Bool) -> HubState {
+    private func makeState(token: String, pinned: Bool, totp: Bool = false, code: String = "") -> HubState {
         HubState(
             languageCode: "en",
             deviceName: "Test Mac",
@@ -29,8 +29,8 @@ final class DirectShareCardTokenTests: XCTestCase {
             directPort: DirectNetworkConfig.defaultPort,
             directToken: token,
             directTokenPinned: pinned,
-            directTOTPEnabled: false,
-            directTOTPCode: "",
+            directTOTPEnabled: totp,
+            directTOTPCode: code,
             directTOTPSecondsLeft: TOTP.period,
             directInterfaces: [],
             selectedDirectAddress: "",
@@ -71,6 +71,32 @@ final class DirectShareCardTokenTests: XCTestCase {
         XCTAssertTrue((card.portPill.customAccessibilityLabel ?? "").contains("\(lang.t("direct.portTitle")) :\(DirectNetworkConfig.defaultPort)"))
         XCTAssertEqual(card.tokenPill.customAccessibilityValue as? String, "MYROOM24")
         XCTAssertTrue(card.tokenPill.isPill)
+    }
+
+    func testTOTPModeShowsRollingCodeAndCopyAddressButton() throws {
+        let card = makeCard()
+        let lang = AppLanguage.shared
+        let code = try XCTUnwrap(TOTP.currentCode(token: "MYROOM24"))
+        card.update(state: makeState(token: "MYROOM24", pinned: true, totp: true, code: code), lang: lang)
+
+        var labels: [String] = []
+        func walk(_ view: NSView) {
+            for subview in view.subviews {
+                if let field = subview as? NSTextField, !field.stringValue.isEmpty { labels.append(field.stringValue) }
+                walk(subview)
+            }
+        }
+        walk(card.view)
+        XCTAssertTrue(labels.contains(code), "the rolling passcode should be visible in the card")
+        XCTAssertTrue(labels.contains(lang.t("direct.codeTitle")))
+        XCTAssertTrue(labels.contains { $0.hasPrefix("\u{21BB}") }, "the countdown next to the code is expected")
+
+        var buttons: [ModernButton] = []
+        collectButtons(card.view, into: &buttons)
+        let copy = try XCTUnwrap(buttons.first { $0.variant == .primary })
+        XCTAssertEqual(buttonTitles(copy).last, lang.t("direct.copyCode"))
+        let address = try XCTUnwrap(buttons.first { buttonTitles($0).last == lang.t("direct.copyAddress") })
+        XCTAssertTrue(address.isEnabled)
     }
 
     func testPinnedTokenDisablesRotateAndKeepsLabeledPinButton() throws {
