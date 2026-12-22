@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   LANDSCAPE,
   PORTRAIT,
+  fullscreenElement,
   installOrientationControl,
   lockModeFor,
   readOrientation,
@@ -21,6 +22,20 @@ function fakeScreen(opts = {}) {
   if ('lock' in opts) orientation.lock = opts.lock;
   else orientation.lock = async () => {};
   return { orientation, listeners, setOrientations: (next) => (orientation.type = next) };
+}
+
+function fakeDoc() {
+  const doc = {
+    fullscreenElement: null,
+    fullscreenEnabled: true,
+    events: [],
+    listeners: {},
+    addEventListener: (event, fn) => {
+      doc.events.push(event);
+      (doc.listeners[event] ??= []).push(fn);
+    },
+  };
+  return doc;
 }
 
 function fakeButton() {
@@ -106,16 +121,18 @@ test('the rotate button enters fullscreen, locks landscape, and unlocks on the s
   assert.equal(button.getAttribute('aria-pressed'), 'false');
 });
 
-test('unsupported browsers get fullscreen plus a single hint instead of a lock', async () => {
+test('unsupported browsers toggle fullscreen and explain auto-rotate once', async () => {
   const notes = [];
   const screenObj = fakeScreen({ lock: undefined });
-  const fullscreen = [];
-  const doc = { fullscreenElement: null, fullscreenEnabled: true, addEventListener: () => {} };
-  const viewer = {
-    requestFullscreen: async () => {
-      fullscreen.push(true);
-      doc.fullscreenElement = viewer;
-    },
+  const calls = [];
+  const doc = fakeDoc();
+  const viewer = { requestFullscreen: async () => {
+    calls.push('enter');
+    doc.fullscreenElement = viewer;
+  } };
+  doc.exitFullscreen = async () => {
+    calls.push('exit');
+    doc.fullscreenElement = null;
   };
   const button = fakeButton();
   const control = installOrientationControl({
@@ -129,11 +146,78 @@ test('unsupported browsers get fullscreen plus a single hint instead of a lock',
   });
 
   await button.onclick();
-  await button.onclick();
-  assert.deepEqual(fullscreen, [true]);
+  assert.deepEqual(calls, ['enter']);
   assert.deepEqual(notes, ['toolbar.rotateHint']);
+  assert.equal(control.isLandscape(), true, 'fullscreen is the pressed state without a lock');
+  assert.equal(button.getAttribute('aria-pressed'), 'true');
+  assert.equal(button.label.textContent, 'toolbar.exitLandscape');
+  assert.deepEqual(doc.events, ['fullscreenchange', 'webkitfullscreenchange']);
+
+  // #full is hidden on touch layouts, so the same button has to leave fullscreen.
+  await button.onclick();
+  assert.deepEqual(calls, ['enter', 'exit']);
+  assert.deepEqual(notes, ['toolbar.rotateHint'], 'the hint is only shown once');
   assert.equal(control.isLandscape(), false);
   assert.equal(button.getAttribute('aria-pressed'), 'false');
+  assert.equal(button.label.textContent, 'toolbar.rotate');
+});
+
+test('leaving fullscreen unpresses the button because the lock goes with it', async () => {
+  const screenObj = fakeScreen({ type: 'landscape-primary', lock: async (mode) => void mode });
+  const doc = fakeDoc();
+  doc.fullscreenElement = { id: 'viewer' };
+  const button = fakeButton();
+  const control = installOrientationControl({
+    button,
+    viewer: { requestFullscreen: async () => {} },
+    doc,
+    screenObj,
+    win: { innerWidth: 844, innerHeight: 390 },
+    t: (key) => key,
+  });
+  await control.toggle();
+  assert.equal(control.isLandscape(), true);
+  doc.fullscreenElement = null;
+  for (const fn of doc.listeners.fullscreenchange) fn();
+  assert.equal(control.isLandscape(), false);
+  assert.equal(button.getAttribute('aria-pressed'), 'false');
+});
+
+test('the webkit-prefixed fullscreen API is used when the standard one is missing', async () => {
+  const calls = [];
+  const doc = { webkitFullscreenElement: null, webkitFullscreenEnabled: true, addEventListener: () => {} };
+  const viewer = { webkitRequestFullscreen: () => {
+    calls.push('enter');
+    doc.webkitFullscreenElement = viewer;
+  } };
+  doc.webkitExitFullscreen = () => {
+    calls.push('exit');
+    doc.webkitFullscreenElement = null;
+  };
+  assert.equal(fullscreenElement(doc), null);
+  assert.equal(shouldRequestFullscreen(doc, viewer), true, 'the prefixed request counts too');
+
+  const disabled = { webkitFullscreenElement: null, webkitFullscreenEnabled: false };
+  assert.equal(shouldRequestFullscreen(disabled, viewer), false);
+
+  const screenObj = fakeScreen({ lock: undefined });
+  const button = fakeButton();
+  const control = installOrientationControl({
+    button,
+    viewer,
+    doc,
+    screenObj,
+    win: { innerWidth: 390, innerHeight: 844 },
+    notify: () => {},
+    t: (key) => key,
+  });
+  await button.onclick();
+  assert.deepEqual(calls, ['enter']);
+  assert.equal(fullscreenElement(doc), viewer);
+  assert.equal(control.isLandscape(), true);
+  await button.onclick();
+  assert.deepEqual(calls, ['enter', 'exit']);
+  assert.equal(control.isLandscape(), false);
 });
 
 test('a failed lock keeps the button unpressed when the viewport stays portrait', async () => {

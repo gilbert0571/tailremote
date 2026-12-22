@@ -3,8 +3,9 @@
 // Browsers that implement the Screen Orientation API (Android Chrome / Edge /
 // Samsung Internet) can pin the viewer to landscape, but only while the page is
 // fullscreen, so the button asks for fullscreen first. Where the API is missing
-// (iOS Safari) the button still enters fullscreen so the device's own
-// auto-rotate can take over, and explains that once.
+// (iOS Safari) the button becomes the fullscreen toggle instead: on touch layouts
+// #full is hidden, so without this the viewer could enter fullscreen but never
+// leave it, and the device's own auto-rotate is the only way to turn sideways.
 
 export const PORTRAIT = 'portrait';
 export const LANDSCAPE = 'landscape';
@@ -29,8 +30,37 @@ export function lockModeFor(landscape) {
   return landscape ? LANDSCAPE : 'any';
 }
 
+// Older WebKit only ships the prefixed fullscreen API, so every fullscreen read
+// and write goes through these helpers.
+export function fullscreenElement(doc = globalThis.document ?? null) {
+  return doc?.fullscreenElement ?? doc?.webkitFullscreenElement ?? null;
+}
+
 export function shouldRequestFullscreen(doc, viewer) {
-  return Boolean(viewer?.requestFullscreen) && Boolean(doc) && !doc.fullscreenElement && doc.fullscreenEnabled !== false;
+  const request = viewer?.requestFullscreen ?? viewer?.webkitRequestFullscreen;
+  const enabled = doc?.fullscreenEnabled ?? doc?.webkitFullscreenEnabled;
+  return Boolean(doc) && typeof request === 'function' && !fullscreenElement(doc) && enabled !== false;
+}
+
+function fullscreen(viewer) {
+  const request = viewer?.requestFullscreen ?? viewer?.webkitRequestFullscreen;
+  if (typeof request !== 'function') return Promise.resolve();
+  try {
+    return Promise.resolve(request.call(viewer)).catch(() => {});
+  } catch {
+    return Promise.resolve();
+  }
+}
+
+function unfullscreen(doc) {
+  if (!fullscreenElement(doc)) return Promise.resolve();
+  const exit = doc?.exitFullscreen ?? doc?.webkitExitFullscreen;
+  if (typeof exit !== 'function') return Promise.resolve();
+  try {
+    return Promise.resolve(exit.call(doc)).catch(() => {});
+  } catch {
+    return Promise.resolve();
+  }
 }
 
 export function shouldShowRotateHint(screenObj, hintShown) {
@@ -51,6 +81,7 @@ export function installOrientationControl({
   let landscape = false;
   let hintShown = false;
   let sawLandscape = false;
+  let sawFullscreen = Boolean(fullscreenElement(doc));
 
   const sync = () => {
     if (!button) return;
@@ -66,37 +97,52 @@ export function installOrientationControl({
   const current = () => readOrientation(screenObj, win?.innerWidth, win?.innerHeight);
 
   const toggle = async () => {
-    const next = !landscape;
-    if (next && shouldRequestFullscreen(doc, viewer)) await viewer.requestFullscreen()?.catch?.(() => {});
-    if (!supportsOrientationLock(screenObj)) {
-      landscape = false;
-      if (shouldShowRotateHint(screenObj, hintShown)) {
-        hintShown = true;
-        notify(t('toolbar.rotateHint'), 6000);
+    if (supportsOrientationLock(screenObj)) {
+      const next = !landscape;
+      if (next && shouldRequestFullscreen(doc, viewer)) await fullscreen(viewer);
+      try {
+        await screenObj.orientation.lock(lockModeFor(next));
+        landscape = next;
+      } catch {
+        landscape = next && current() === LANDSCAPE;
       }
+      if (landscape) sawLandscape = true;
       sync();
       return landscape;
     }
-    try {
-      await screenObj.orientation.lock(lockModeFor(next));
-      landscape = next;
-    } catch {
-      landscape = next && current() === LANDSCAPE;
+    // No lock() available: toggle fullscreen so system auto-rotate can take over.
+    if (fullscreenElement(doc)) await unfullscreen(doc);
+    else if (shouldRequestFullscreen(doc, viewer)) await fullscreen(viewer);
+    landscape = Boolean(fullscreenElement(doc));
+    if (shouldShowRotateHint(screenObj, hintShown)) {
+      hintShown = true;
+      notify(t('toolbar.rotateHint'), 6000);
     }
-    if (landscape) sawLandscape = true;
     sync();
     return landscape;
   };
 
   const refresh = () => {
+    const inFullscreen = Boolean(fullscreenElement(doc));
     if (current() === LANDSCAPE) sawLandscape = true;
-    if (landscape && sawLandscape && current() === PORTRAIT) landscape = false;
+    if (inFullscreen) sawFullscreen = true;
+    if (supportsOrientationLock(screenObj)) {
+      // Leaving fullscreen drops the orientation lock, so the button has to unpress.
+      // Browsers that never expose fullscreenElement keep the rotation rule alone.
+      const lockGone = sawFullscreen && !inFullscreen;
+      if (landscape && (lockGone || (sawLandscape && current() === PORTRAIT))) landscape = false;
+    } else {
+      landscape = inFullscreen;
+    }
     sync();
   };
 
   if (button) button.onclick = () => toggle();
-  screenObj?.orientation?.addEventListener?.('change', refresh, { signal: controller.signal });
-  doc?.addEventListener?.('fullscreenchange', refresh, { signal: controller.signal });
+  const signal = { signal: controller.signal };
+  screenObj?.orientation?.addEventListener?.('change', refresh, signal);
+  for (const event of ['fullscreenchange', 'webkitfullscreenchange']) {
+    doc?.addEventListener?.(event, refresh, signal);
+  }
   sync();
 
   return {
