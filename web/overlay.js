@@ -613,8 +613,6 @@ export function initOverlay({
   });
 
   return {
-    },
-    },
     refreshHud,
     resetWeakNetworkDetector,
     showConnection,
