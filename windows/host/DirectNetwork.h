@@ -43,6 +43,7 @@ bool directTokenMatches(std::string_view candidate, std::string_view expected);
 bool constantTimeEqual(std::string_view a, std::string_view b);
 
 // `net` (optional) carries the configured port layout used to validate a saved port.
+DirectConfig parseDirectConfig(JsonVal root, bool tailscaleInstalled, const NetworkConfig& net = {});
 DirectConfig loadDirectConfig();
 DirectConfig loadDirectConfig(const NetworkConfig& net);
 bool saveDirectConfig(const DirectConfig& cfg, std::string* err = nullptr);

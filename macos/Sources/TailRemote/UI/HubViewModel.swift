@@ -40,21 +40,30 @@ struct HubState: Equatable {
     let aiCopiedTarget: AICopyTarget?
     let appVersion: String
 
+    static func activeDirectIP(
+        enabled: Bool,
+        token: String,
+        interfaces: [DirectNetworkInterface],
+        selectedAddress: String
+    ) -> String? {
+        guard enabled, !token.isEmpty else { return nil }
+        return interfaces.first(where: { $0.address == selectedAddress })?.address
+            ?? interfaces.first?.address
+    }
+
     var directShareURL: String? {
-        guard directEnabled, !directToken.isEmpty else { return nil }
-        let ip = directInterfaces.first(where: { $0.address == selectedDirectAddress })?.address
-            ?? directInterfaces.first?.address
-        guard let ip else { return nil }
-        return DirectNetwork.accessURL(ip: ip, port: directPort, token: directToken, totpEnabled: directTOTPEnabled)
+        Self.activeDirectIP(
+            enabled: directEnabled, token: directToken,
+            interfaces: directInterfaces, selectedAddress: selectedDirectAddress
+        ).map { DirectNetwork.accessURL(ip: $0, port: directPort, token: directToken, totpEnabled: directTOTPEnabled) }
     }
 
 
     var directQRURL: String? {
-        guard directEnabled, !directToken.isEmpty else { return nil }
-        let ip = directInterfaces.first(where: { $0.address == selectedDirectAddress })?.address
-            ?? directInterfaces.first?.address
-        guard let ip else { return nil }
-        return DirectNetwork.accessQRURL(ip: ip, port: directPort, token: directToken, totpEnabled: directTOTPEnabled)
+        Self.activeDirectIP(
+            enabled: directEnabled, token: directToken,
+            interfaces: directInterfaces, selectedAddress: selectedDirectAddress
+        ).flatMap { DirectNetwork.accessQRURL(ip: $0, port: directPort, token: directToken, totpEnabled: directTOTPEnabled) }
     }
 }
 
@@ -209,19 +218,17 @@ final class HubViewModel {
     }
 
     var directShareURL: String? {
-        guard directEnabled, !directToken.isEmpty else { return nil }
-        let ip = directInterfaces.first(where: { $0.address == selectedDirectAddress })?.address
-            ?? directInterfaces.first?.address
-        guard let ip else { return nil }
-        return DirectNetwork.accessURL(ip: ip, port: directPort, token: directToken, totpEnabled: directTOTPEnabled)
+        HubState.activeDirectIP(
+            enabled: directEnabled, token: directToken,
+            interfaces: directInterfaces, selectedAddress: selectedDirectAddress
+        ).map { DirectNetwork.accessURL(ip: $0, port: directPort, token: directToken, totpEnabled: directTOTPEnabled) }
     }
 
     var directQRURL: String? {
-        guard directEnabled, !directToken.isEmpty else { return nil }
-        let ip = directInterfaces.first(where: { $0.address == selectedDirectAddress })?.address
-            ?? directInterfaces.first?.address
-        guard let ip else { return nil }
-        return DirectNetwork.accessQRURL(ip: ip, port: directPort, token: directToken, totpEnabled: directTOTPEnabled)
+        HubState.activeDirectIP(
+            enabled: directEnabled, token: directToken,
+            interfaces: directInterfaces, selectedAddress: selectedDirectAddress
+        ).flatMap { DirectNetwork.accessQRURL(ip: $0, port: directPort, token: directToken, totpEnabled: directTOTPEnabled) }
     }
 
 
@@ -318,7 +325,6 @@ final class HubViewModel {
             accessibility = perms["control"] ?? false
             launchAtLogin = serviceHooks.launchAtLoginStatus() == .enabled
             lockScreenAccess = serviceHooks.lockScreenStatus() == .enabled
-            let prevConnections = connections
             connections = host.media.sessionCount
             if !directInFlight {
                 directEnabled = host.directConfig.enabled
@@ -701,6 +707,7 @@ final class HubViewModel {
             } catch {
                 caught = error
             }
+            PlatformStatusCache.shared.invalidate()
             self.handleServiceToggleResult(
                 .launchAtLogin,
                 enabled: enabled,

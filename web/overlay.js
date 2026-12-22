@@ -1,6 +1,6 @@
 import { api } from './api.js';
 import { copyTextToClipboard } from './clipboard-data.js';
-import { getLanguage, t } from './i18n.js';
+import { getLanguage, localizeError, t } from './i18n.js';
 import { formatNetworkPath } from './panels.js';
 
 export const $ = (id) => document.getElementById(id);
@@ -139,11 +139,6 @@ export function resolveHostCaptureCause(status) {
 }
 
 let activeTouchCursorShape = 'default';
-let activeOverlay = null;
-
-export function getOverlay() {
-  return activeOverlay;
-}
 
 export function setTouchCursorShape(shape) {
   const touchCursor = $('touchCursor');
@@ -617,7 +612,9 @@ export function initOverlay({
     if (getPrefs?.()) refreshHud();
   });
 
-  activeOverlay = {
+  return {
+    },
+    },
     refreshHud,
     resetWeakNetworkDetector,
     showConnection,
@@ -627,5 +624,4 @@ export function initOverlay({
     subscribeRtcStats,
     getLatestRtcStats,
   };
-  return activeOverlay;
 }

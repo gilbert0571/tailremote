@@ -17,6 +17,7 @@ extern "C" {
 
 typedef struct {
     bool enabled;
+    bool has_enabled;
     uint16_t port;
     char token[65];
     /* When true the access token is fixed: it survives Direct Network on/off
@@ -101,6 +102,7 @@ void tr_network_settings_load(tr_network_settings_t *out);
 bool tr_network_settings_save(const tr_network_settings_t *cfg);
 
 void tr_settings_load_direct(tr_direct_settings_t *out);
+bool tr_settings_resolve_direct_enabled(const tr_direct_settings_t *cfg, bool tailscale_installed);
 bool tr_settings_save_direct(const tr_direct_settings_t *cfg);
 
 bool tr_settings_load_share_tab_is_direct(void);
