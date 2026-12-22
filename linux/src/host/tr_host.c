@@ -474,17 +474,6 @@ static void *reaper_thread_main(void *arg) {
     return NULL;
 }
 
-/* Surfaced through /api/status so a rejected tailscale CLI override, or a control
-   plane that needs attention, is visible without reading logs. */
-void tr_host_update_network_warning(tr_host_t *host) {
-    if (!host) return;
-    const char *note = tr_tailscale_cli_note();
-    pthread_mutex_lock(&host->mu);
-    if (note) snprintf(host->network_warning, sizeof(host->network_warning), "%s", note);
-    else host->network_warning[0] = '\0';
-    pthread_mutex_unlock(&host->mu);
-}
-
 tr_host_t *tr_host_create(const tr_host_config_t *cfg) {
     if (!cfg) return NULL;
     tr_host_t *host = (tr_host_t *)calloc(1, sizeof(*host));

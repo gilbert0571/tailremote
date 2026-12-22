@@ -382,6 +382,18 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
 /* POST /api/network - reconfigure the Tailscale Serve HTTPS port, the loopback
    listener, the control plane URL (official Tailscale or self-hosted Headscale) and
    the tailscale CLI path. Local requests only; values land in settings.json. */
+/* Surfaced through /api/status so a rejected tailscale CLI override, or a control
+   plane that needs attention, is visible without reading logs. Lives next to the
+   network endpoint that can change the CLI override, and is also called at startup. */
+void tr_host_update_network_warning(tr_host_t *host) {
+    if (!host) return;
+    const char *note = tr_tailscale_cli_note();
+    pthread_mutex_lock(&host->mu);
+    if (note) snprintf(host->network_warning, sizeof(host->network_warning), "%s", note);
+    else host->network_warning[0] = '\0';
+    pthread_mutex_unlock(&host->mu);
+}
+
 static void handle_network_control(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req) {
     tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
     if (!body || !tr_jv_is_obj(body)) {

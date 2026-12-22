@@ -125,7 +125,8 @@ int tr_wol_relay_https_timeout(const char *peer_dns, const char *mac, const char
 static uint16_t g_peer_https_port = TR_WOL_DEFAULT_PEER_HTTPS_PORT;
 
 void tr_wol_set_peer_https_port(uint16_t port) {
-    g_peer_https_port = (port >= 1024 && port <= 65535) ? port : TR_WOL_DEFAULT_PEER_HTTPS_PORT;
+    /* uint16_t already bounds the upper end; only privileged ports need rejecting. */
+    g_peer_https_port = (port >= 1024) ? port : TR_WOL_DEFAULT_PEER_HTTPS_PORT;
 }
 
 uint16_t tr_wol_peer_https_port(void) { return g_peer_https_port; }
