@@ -7,6 +7,7 @@ import { createZoom, createDesktopView } from './zoom.js';
 import { installInput } from './input.js';
 import { installTransfer } from './transfer.js';
 import { installMobileUI } from './mobile-ui.js';
+import { installOrientationControl } from './orientation.js';
 import { installPanels } from './panels.js';
 import { $, initOverlay } from './overlay.js';
 import { codecName, initSession } from './session.js';
@@ -263,6 +264,13 @@ function startViewer() {
     else if (!isMacStandalone() && !isOsFullscreen()) await $('viewer').requestFullscreen();
     stage.focus({ preventScroll: true });
   };
+
+  const orientation = installOrientationControl({
+    button: $('rotateButton'),
+    viewer: $('viewer'),
+    notify: (msg, ms) => transfer?.showToast?.(msg, ms),
+    t,
+  });
 
   let hasPlayedFirstFrame = false;
   let initialHideUntil = 0;
@@ -681,6 +689,7 @@ function startViewer() {
     refreshPin();
     const activeFS = Boolean(document.fullscreenElement);
     setLabel('full', activeFS ? t('toolbar.exitFullscreen') : t('toolbar.fullscreen'));
+    orientation.sync();
     if (panel.open) panels.closePanel();
   });
   load();

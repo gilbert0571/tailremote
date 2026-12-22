@@ -1,4 +1,4 @@
-export const I18N_VERSION = '7b5fcc04e517';
+export const I18N_VERSION = '971d7a70554d';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -86,6 +86,13 @@ const EN_DICT = {
   "toolbar.fullscreen": "Full screen",
   "toolbar.exitFullscreen": "Exit full screen",
   "toolbar.fullscreenAria": "Toggle full screen",
+  "toolbar.rotate": "Landscape",
+  "toolbar.rotateAria": "Force landscape orientation",
+  "toolbar.rotateTitle": "Force landscape orientation",
+  "toolbar.exitLandscape": "Auto rotate",
+  "toolbar.rotateExitAria": "Stop forcing landscape orientation",
+  "toolbar.rotateExitTitle": "Stop forcing landscape orientation",
+  "toolbar.rotateHint": "This browser can\u2019t force landscape. Turn on auto-rotate on the device and hold it sideways.",
   "toolbar.showControls": "Show controls",
   "toolbar.remoteInput": "Remote text input",
   "panel.displays": "Displays",
