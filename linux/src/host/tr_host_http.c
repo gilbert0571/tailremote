@@ -2,11 +2,13 @@
 #include "tr_settings.h"
 #include "tr_tailscale_proxy_peer.h"
 #include "wol/tr_wol.h"
+#include "TOTP.h"
 
 #include <arpa/inet.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define TR_AUTH_MAX_FAILS            5
 #define TR_AUTH_WINDOW_MS            60000ULL
@@ -179,6 +181,7 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     const tr_jv_t *port_val = tr_jv_get(body, "port");
     const tr_jv_t *token_val = tr_jv_get(body, "token");
     const tr_jv_t *pinned_val = tr_jv_get(body, "pinned");
+    const tr_jv_t *totp_val = tr_jv_get(body, "totp");
     bool want_rotate = tr_jv_bool(tr_jv_get(body, "rotate"), false) ||
                        tr_jv_bool(tr_jv_get(body, "rotateToken"), false);
     bool has_enabled = (en_val != NULL);
@@ -187,6 +190,8 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     bool has_token = (token_val != NULL);
     bool has_pinned = (pinned_val != NULL);
     bool want_pinned = has_pinned ? tr_jv_bool(pinned_val, false) : false;
+    bool has_totp = (totp_val != NULL);
+    bool want_totp = has_totp ? tr_jv_bool(totp_val, false) : false;
     uint16_t main_port = host->http ? tailhttp_port(host->http) : host->cfg.port;
     tr_network_settings_t net;
     pthread_mutex_lock(&host->mu);
@@ -226,6 +231,7 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     char prev_tok[65];
     snprintf(prev_tok, sizeof(prev_tok), "%s", host->direct_token);
     bool was_pinned = host->direct_token_pinned;
+    bool was_totp = host->direct_totp_enabled;
     char cand_tok[65];
     snprintf(cand_tok, sizeof(cand_tok), "%s", host->direct_token);
     pthread_mutex_unlock(&host->mu);
@@ -234,6 +240,9 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     bool port_changed = has_port && (target_port != prev_port);
     bool next_enabled = direct_mode ? true : (has_enabled ? want_enabled : was_enabled);
     bool next_pinned = was_pinned;
+    /* Turning 2FA on/off keeps the current session alive: the session cookie carries the
+       seed token, so a viewer that is already signed in is never bounced by a 2FA toggle. */
+    bool next_totp = has_totp ? want_totp : was_totp;
 
     /* A hand-picked token is only useful if it survives restarts, so setting one pins it. */
     if (has_token) {
@@ -297,6 +306,7 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
         ds.port = target_port;
         snprintf(ds.token, sizeof(ds.token), "%s", cand_tok);
         ds.token_pinned = next_pinned;
+        ds.totp_enabled = next_totp;
         if (!tr_settings_save_direct(&ds)) {
             if (new_srv) {
                 tailhttp_stop(new_srv);
@@ -316,6 +326,7 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     pthread_mutex_lock(&host->mu);
     snprintf(host->direct_token, sizeof(host->direct_token), "%s", cand_tok);
     host->direct_token_pinned = next_pinned;
+    host->direct_totp_enabled = next_totp;
     if (!direct_mode) {
         if (new_srv) {
             to_stop = host->direct_http;
@@ -372,6 +383,14 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     tr_jb_kv_uint(&jb, "port", port);
     tr_jb_kv_str(&jb, "token", cand_tok);
     tr_jb_kv_bool(&jb, "tokenPinned", next_pinned);
+    tr_jb_kv_bool(&jb, "totpEnabled", next_totp);
+    if (next_totp && cand_tok[0]) {
+        char code[TR_TOTP_CODE_LEN];
+        if (tr_totp_code_for_token(cand_tok, (int64_t)time(NULL), code, sizeof(code))) {
+            tr_jb_kv_str(&jb, "totpCode", code);
+            tr_jb_kv_int(&jb, "totpSecondsLeft", tr_totp_seconds_remaining((int64_t)time(NULL)));
+        }
+    }
     tr_jb_obj_end(&jb);
     size_t jlen = 0;
     char *json = tr_jb_take(&jb, &jlen);
@@ -615,7 +634,14 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
     bool direct_cookie_auth = false;
     bool clear_stale_cookie = false;
     if (is_direct_req) {
-        if (strcmp(req->method, "GET") == 0 &&
+        /* With 2FA on the seed token must never appear in a URL, so both one-click
+           bootstraps (QR path link and ?token= link) are refused outright. */
+        bool totp_mode = false;
+        pthread_mutex_lock(&host->mu);
+        totp_mode = host->direct_totp_enabled;
+        pthread_mutex_unlock(&host->mu);
+
+        if (!totp_mode && strcmp(req->method, "GET") == 0 &&
             (strncmp(req->path, "/T/", 3) == 0 || strncmp(req->path, "/t/", 3) == 0)) {
             const char *ptok = req->path + 3;
             if (ptok[0] && strchr(ptok, '/') == NULL) {
@@ -649,7 +675,7 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
         }
 
         char qtok[128] = {0};
-        if (strcmp(req->method, "GET") == 0 && strncmp(req->path, "/api/", 5) != 0 &&
+        if (!totp_mode && strcmp(req->method, "GET") == 0 && strncmp(req->path, "/api/", 5) != 0 &&
             tailhttp_query_param(req, "token", qtok, sizeof(qtok)) && qtok[0]) {
             int retry_after = auth_rate_limit_retry_after(host, req->peer_ip);
             if (retry_after > 0) {
@@ -683,14 +709,31 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
             tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
             const char *tok = tr_jv_str(tr_jv_get(body, "token"), "");
             char cur_tok[65] = {0};
+            bool totp_auth = false;
             pthread_mutex_lock(&host->mu);
             snprintf(cur_tok, sizeof(cur_tok), "%s", host->direct_token);
+            totp_auth = host->direct_totp_enabled;
             pthread_mutex_unlock(&host->mu);
-            bool valid = tr_host_direct_token_matches(tok, cur_tok);
+            bool valid = false;
+            bool malformed = false;
+            if (totp_auth) {
+                /* Two-factor sign-in: the typed passcode must equal the rolling TOTP code
+                   derived from the seed token. The seed itself is never accepted here. */
+                char typed[TR_TOTP_CODE_LEN];
+                if (!tr_totp_normalize_input(tok, typed, sizeof(typed))) {
+                    malformed = true;
+                } else {
+                    valid = tr_totp_matches(typed, cur_tok, (int64_t)time(NULL), TR_TOTP_WINDOW);
+                }
+            } else {
+                valid = tr_host_direct_token_matches(tok, cur_tok);
+            }
             tr_json_free(body);
             if (!valid) {
                 auth_record_failure(host, req->peer_ip);
-                tailhttp_send_error(conn, 401, "Invalid access token.", NULL, true);
+                tailhttp_send_error(conn, malformed ? 400 : 401,
+                                    malformed ? "Enter the 6-digit code." : "Invalid access token.",
+                                    NULL, true);
                 return;
             }
             auth_clear_failures(host, req->peer_ip);

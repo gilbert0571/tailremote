@@ -538,6 +538,9 @@ static void parse_direct_from_doc(const tr_jv_t *root, const tr_network_settings
     out->enabled = false;
     out->has_enabled = false;
     out->port = TR_DIRECT_DEFAULT_PORT;
+    /* Two-factor stays on unless a settings file explicitly turns it off, even
+       when the file (or its directNetwork section) does not exist yet. */
+    out->totp_enabled = true;
     if (!root) return;
 
     const tr_jv_t *dn = tr_jv_get(root, "directNetwork");
@@ -556,6 +559,8 @@ static void parse_direct_from_doc(const tr_jv_t *root, const tr_network_settings
         snprintf(out->token, sizeof(out->token), "%s", tok);
     }
     out->token_pinned = tr_jv_bool(tr_jv_get(dn, "tokenPinned"), false);
+    /* Missing key means an older settings file: 2FA stays on, like every other host. */
+    out->totp_enabled = tr_jv_bool(tr_jv_get(dn, "totpEnabled"), true);
 }
 
 static bool parse_share_tab_from_doc(const tr_jv_t *root) {
@@ -652,6 +657,7 @@ static bool write_settings_state_locked(const char *path,
         tr_jb_kv_uint(&jb, "port", dn->port ? dn->port : TR_DIRECT_DEFAULT_PORT);
         tr_jb_kv_str(&jb, "token", dn->token);
         tr_jb_kv_bool(&jb, "tokenPinned", dn->token_pinned);
+        tr_jb_kv_bool(&jb, "totpEnabled", dn->totp_enabled);
         tr_jb_obj_end(&jb);
     }
 

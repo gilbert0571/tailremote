@@ -405,6 +405,23 @@ static void action_toggle_token_pin(tr_wl_panel_t *p) {
     tr_panel_show_toast(p, next ? "Access token fixed" : "Fixed token released", 1800);
 }
 
+static void action_toggle_direct_totp(tr_wl_panel_t *p) {
+    if (!p->state.host_running || p->state.host_port == 0) {
+        tr_panel_show_toast(p, "TailRemote host is not running", 2000);
+        return;
+    }
+    bool next = !p->state.direct_totp_enabled;
+    const char *payload = next ? "{\"totp\":true}" : "{\"totp\":false}";
+    char err[128] = {0};
+    if (!tr_panel_post_local_direct(p->state.host_port, payload, &p->state, err, sizeof(err))) {
+        tr_panel_show_toast(p, err[0] ? err : "Failed to update two-factor sign-in", 2200);
+        return;
+    }
+    tr_panel_invalidate_refresh(p);
+    tr_panel_update_direct_url_and_qr(&p->state);
+    tr_panel_show_toast(p, next ? "Two-factor sign-in enabled" : "Two-factor sign-in disabled", 2000);
+}
+
 static void action_cycle_direct_addr(tr_wl_panel_t *p) {
     if (p->state.direct_addr_count <= 1) return;
     p->state.direct_addr_index = (p->state.direct_addr_index + 1) % p->state.direct_addr_count;
@@ -696,6 +713,9 @@ void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
         break;
     case TR_HIT_DIRECT_ROTATE:
         action_rotate_direct_token(p);
+        break;
+    case TR_HIT_DIRECT_TOTP:
+        action_toggle_direct_totp(p);
         break;
     case TR_HIT_FOOTER_UPDATE:
         if (p->state.update_available && p->state.update_latest[0]) {

@@ -623,6 +623,53 @@ static void test_settings_persistence(void) {
     tr_settings_load_direct(&loaded);
     CHECK(loaded.token_pinned == false);
 
+    /* Two-factor sign-in (totpEnabled) defaults to on for settings files written before the
+       flag existed, and an explicit false has to survive every save path. */
+    CHECK(tr_settings_write_atomic_0600(settings_tmp, legacy_json, strlen(legacy_json)));
+    tr_settings_load_direct(&loaded);
+    CHECK(loaded.totp_enabled == true);
+
+    /* No settings file, a file without directNetwork, and a corrupt file all
+       keep two-factor on. */
+    unlink(settings_tmp);
+    tr_settings_load_direct(&loaded);
+    CHECK(loaded.totp_enabled == true);
+    const char *no_direct_json = "{\"network\":{\"httpsPort\":7443}}";
+    CHECK(tr_settings_write_atomic_0600(settings_tmp, no_direct_json, strlen(no_direct_json)));
+    tr_settings_load_direct(&loaded);
+    CHECK(loaded.totp_enabled == true);
+    const char *broken_json = "{ not json";
+    CHECK(tr_settings_write_atomic_0600(settings_tmp, broken_json, strlen(broken_json)));
+    tr_settings_load_direct(&loaded);
+    CHECK(loaded.totp_enabled == true);
+    CHECK(tr_settings_write_atomic_0600(settings_tmp, legacy_json, strlen(legacy_json)));
+
+    const char *totp_off_json = "{\"directNetwork\":{\"enabled\":true,\"port\":8444,\"token\":\"OLDTOKEN\",\"totpEnabled\":false}}";
+    CHECK(tr_settings_write_atomic_0600(settings_tmp, totp_off_json, strlen(totp_off_json)));
+    tr_settings_load_direct(&loaded);
+    CHECK(loaded.totp_enabled == false);
+
+    /* Malformed totpEnabled values fall back to the default: on. */
+    const char *bad_totp_json = "{\"directNetwork\":{\"enabled\":true,\"port\":8444,\"token\":\"OLDTOKEN\",\"totpEnabled\":\"yes\"}}";
+    CHECK(tr_settings_write_atomic_0600(settings_tmp, bad_totp_json, strlen(bad_totp_json)));
+    tr_settings_load_direct(&loaded);
+    CHECK(loaded.totp_enabled == true);
+
+    pinned.totp_enabled = false;
+    CHECK(tr_settings_save_direct(&pinned));
+    tr_settings_load_direct(&loaded);
+    CHECK(loaded.totp_enabled == false);
+    CHECK(tr_settings_save_share_tab_is_direct(true));
+    tr_settings_load_direct(&loaded);
+    CHECK(loaded.totp_enabled == false);
+    CHECK(tr_settings_save_share_tab_is_direct(false));
+    pinned.enabled = true;
+    pinned.totp_enabled = true;
+    CHECK(tr_settings_save_direct(&pinned));
+    tr_settings_load_direct(&loaded);
+    CHECK(loaded.totp_enabled == true);
+    CHECK(loaded.enabled == true && loaded.port == 8444);
+
     CHECK(tr_settings_save_share_tab_is_direct(false));
     CHECK(!tr_settings_load_share_tab_is_direct());
     tr_settings_load_direct(&loaded);
@@ -730,10 +777,12 @@ static void test_network_settings(void) {
     CHECK(text != NULL && strstr(text, "\"nested\""));
     CHECK(text != NULL && strstr(text, "\"httpsPort\":9443"));
     CHECK(text != NULL && strstr(text, "\"tokenPinned\":true"));
+    CHECK(text != NULL && strstr(text, "\"totpEnabled\":false"));
 
     tr_direct_settings_t back;
     tr_settings_load_direct(&back);
     CHECK(back.enabled && back.port == 8443 && back.token_pinned);
+    CHECK(back.totp_enabled == false);
     CHECK(strcmp(back.token, "ABCDEF123456") == 0);
     /* A saved direct port that collides with the configured https port falls back. */
     CHECK(!tr_settings_is_valid_direct_port(9443, 7442, &got));

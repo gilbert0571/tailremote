@@ -16,11 +16,11 @@ static void drawControl(int id) {
     bool pressed = (pressedControl == id) && hot;
 
     if (id == SectionLabel || id == HostLabel || id == HintLabel ||
-        id == DirectTitle || id == DirectSubtitle || id == NoInterface ||
+        id == DirectTitle || id == DirectSubtitle || id == NoInterface || id == Dir2FACaption ||
         id == PeersTitle || id == EmptyLabel) {
         IDWriteTextFormat *fmt = id == HostLabel || id == DirectTitle         ? fmtHost.Get()
                                  : id == SectionLabel || id == PeersTitle    ? fmtMedium.Get()
-                                 : id == DirectSubtitle || id == NoInterface ? fmtSmall.Get()
+                                 : id == DirectSubtitle || id == NoInterface || id == Dir2FACaption ? fmtSmall.Get()
                                                                                         : fmtRegular.Get();
         bool isErrHint = (id == HintLabel && model.url.empty() && !model.networkError.empty()) ||
                          (id == DirectSubtitle && !model.directError.empty());
@@ -78,6 +78,14 @@ static void drawControl(int id) {
         fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(8.0f), fill, edge, 1.0f, 1.0f);
         COLORREF fg = !enabled ? muted : pinned ? goodText : ink;
         drawText(controls[DirPinBtn].text, fmtSemiBold.Get(), pxf(8.0f), 0.0f, float(bw) - pxf(16.0f), float(bh), fg,
+                 DWRITE_TEXT_ALIGNMENT_CENTER);
+    } else if (id == Dir2FABtn) {
+        bool on = model.directTOTPEnabled;
+        COLORREF fill = !enabled ? bg : on ? goodPill : pressed ? tint : hot ? btnHover : card;
+        COLORREF edge = !enabled ? line : on ? good : (hot ? muted : line);
+        fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(8.0f), fill, edge, 1.0f, 1.0f);
+        COLORREF fg = !enabled ? muted : on ? goodText : ink;
+        drawText(controls[Dir2FABtn].text, fmtSemiBold.Get(), pxf(8.0f), 0.0f, float(bw) - pxf(16.0f), float(bh), fg,
                  DWRITE_TEXT_ALIGNMENT_CENTER);
     } else if (id == DirAddrCombo) {
         COLORREF fill = !enabled ? bg : pressed ? tint : hot ? btnHover : (darkMode ? RGB(42, 46, 54) : card);
@@ -614,7 +622,7 @@ void paint() {
                                             pxf(82 + cardH)-scrollY), D2D1_ANTIALIAS_MODE_ALIASED);
         for (int id : {HostLabel, HintLabel, Copy, QR, TsOpenConsole, TsCopyAiBtn, DirectTitle, DirToggle,
                        DirectSubtitle, DirCopyAiBtn, DirPortPill, DirAddrCombo, NoInterface, DirTokenPill, DirPinBtn,
-                       DirCopyBtn, DirResetBtn, DirQrBtn})
+                       DirCopyBtn, DirResetBtn, DirQrBtn, Dir2FACaption, Dir2FABtn})
             drawControl(id);
         rt->PopAxisAlignedClip();
         drawControl(PeersTitle);

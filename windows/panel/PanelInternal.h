@@ -74,7 +74,9 @@ enum ID {
     DirCopyAiBtn = 33,
     DirTokenPill = 34,
     DirPinBtn = 35,
-    StatusLabel = 36, SectionLabel, HostLabel, HintLabel, DirectTitle, DirectSubtitle, NoInterface,
+    Dir2FACaption = 36,
+    Dir2FABtn = 37,
+    StatusLabel = 38, SectionLabel, HostLabel, HintLabel, DirectTitle, DirectSubtitle, NoInterface,
     PeersTitle, EmptyLabel, FirstPeer
 };
 enum PortPopID { PortEdit = 151, PortApply = 152 };

@@ -8,6 +8,7 @@
 #include "tr_tailscale.h"
 #include "util/tr_diag.h"
 #include "util/tr_hypr.h"
+#include "TOTP.h"
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -80,6 +81,10 @@ static void print_help(void) {
         "                            Keep the current access token across on/off\n"
         "  tailremote direct unpin-token\n"
         "                            Release the fixed access token\n"
+        "  tailremote direct totp on|off\n"
+        "                            Rolling 6-digit 2FA passcodes (on by default)\n"
+        "  tailremote direct code\n"
+        "                            Print the current Direct Network 2FA passcode\n"
         "  tailremote network show   Show the port layout and control plane in use\n"
         "  tailremote network https-port <N>\n"
         "                            Tailscale Serve HTTPS port viewers use (default: 7443)\n"
@@ -106,6 +111,7 @@ static void print_help(void) {
         "  --headless                  Create a headless Hyprland output if no display exists\n"
         "  --direct                    Direct Network mode (0.0.0.0 + session token auth)\n"
         "  --token <TOKEN>             Custom token for --direct mode\n"
+        "  --totp <on|off>             Two-factor rolling passcodes for --direct mode\n"
         "  --no-serve                  Do not run 'tailscale serve --bg'\n"
         "  --allow-local               Allow WebRTC offers from 127.0.0.1 (testing)\n",
         TAILREMOTE_VERSION);
@@ -335,6 +341,15 @@ static tr_jv_t *post_local_api(uint16_t port, const char *path, const char *json
     return NULL;
 }
 
+static const char *local_host_name(void) {
+    static char name[128];
+    if (name[0]) return name;
+    if (gethostname(name, sizeof(name) - 1) != 0) name[0] = '\0';
+    name[sizeof(name) - 1] = '\0';
+    if (!name[0]) snprintf(name, sizeof(name), "TailRemote");
+    return name;
+}
+
 static void print_direct_urls(const tr_direct_settings_t *cfg) {
     if (!cfg->enabled || !cfg->token[0]) return;
     char ips[8][64];
@@ -343,20 +358,72 @@ static void print_direct_urls(const tr_direct_settings_t *cfg) {
     printf("URLs:\n");
     for (size_t i = 0; i < n; ++i) {
         char url[320];
-        tr_host_format_direct_share_url(ips[i], cfg->port, cfg->token, url, sizeof(url));
+        tr_host_format_direct_access_url(ips[i], cfg->port, cfg->token, cfg->totp_enabled,
+                                         url, sizeof(url));
         if (url[0]) printf("  %s\n", url);
     }
 }
 
+/* With two-factor sign-in on, show the current rolling passcode and the authenticator
+   enrollment payload so the seed token itself never has to be handed to a viewer. */
+static void print_direct_two_factor(const tr_direct_settings_t *cfg) {
+    if (!cfg->totp_enabled || !cfg->token[0]) return;
+    char code[TR_TOTP_CODE_LEN];
+    if (!tr_totp_code_for_token(cfg->token, (int64_t)time(NULL), code, sizeof(code))) return;
+    printf("2FA code:   %s (seed stays local; viewers use rolling codes)\n", code);
+    char enroll[TR_TOTP_URL_MAX];
+    if (tr_totp_otpauth_url(cfg->token, local_host_name(), enroll, sizeof(enroll))) {
+        printf("Enroll:     %s\n", enroll);
+    }
+}
+
+static void print_direct_two_factor_response(const tr_jv_t *resp) {
+    if (!tr_jv_bool(tr_jv_get(resp, "totpEnabled"), false)) return;
+    const char *code = tr_jv_str(tr_jv_get(resp, "totpCode"), "");
+    if (!code[0]) return;
+    printf("2FA code:   %s (seed stays local; viewers use rolling codes)\n", code);
+}
+
+static int print_direct_code(void) {
+    tr_direct_settings_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    tr_settings_load_direct(&cfg);
+    if (!cfg.totp_enabled) {
+        fprintf(stderr, "Direct Network 2FA is off. Turn it back on with `tailremote direct totp on`.\n");
+        return 1;
+    }
+    char code[TR_TOTP_CODE_LEN];
+    if (!cfg.token[0] ||
+        !tr_totp_code_for_token(cfg.token, (int64_t)time(NULL), code, sizeof(code))) {
+        fprintf(stderr, "No Direct Network access token yet. Enable Direct Network with `tailremote direct on`.\n");
+        return 1;
+    }
+    printf("2FA:        on (HMAC-SHA1, %d digits, every %d s)\n", TR_TOTP_DIGITS, TR_TOTP_PERIOD);
+    printf("Code:       %s (valid for %d s)\n", code, tr_totp_seconds_remaining((int64_t)time(NULL)));
+    char enroll[TR_TOTP_URL_MAX];
+    if (tr_totp_otpauth_url(cfg.token, local_host_name(), enroll, sizeof(enroll))) {
+        printf("Enroll:     %s\n", enroll);
+    }
+    return 0;
+}
+
 static int cmd_direct(int argc, char **argv) {
     static const char *usage =
-        "Usage: tailremote direct on [--port N] | off | rotate-token | set-token <CODE> | pin-token | unpin-token";
+        "Usage: tailremote direct on [--port N] | off | rotate-token | set-token <CODE> | "
+        "pin-token | unpin-token | totp on|off | code";
     if (argc < 1) {
         fprintf(stderr, "%s\n", usage);
         return 2;
     }
 
     const char *action = argv[0];
+    if (strcmp(action, "code") == 0) {
+        if (argc != 1) {
+            fprintf(stderr, "Usage: tailremote direct code\n");
+            return 2;
+        }
+        return print_direct_code();
+    }
     bool has_enabled = false;
     bool want_enabled = false;
     bool has_port = false;
@@ -364,6 +431,8 @@ static int cmd_direct(int argc, char **argv) {
     bool want_rotate = false;
     bool has_pinned = false;
     bool want_pinned = false;
+    bool has_totp = false;
+    bool want_totp = false;
     char manual_token[TR_MANUAL_TOKEN_MAX_LEN + 1] = {0};
     char json[160] = {0};
 
@@ -385,6 +454,22 @@ static int cmd_direct(int argc, char **argv) {
         has_enabled = true;
         want_enabled = false;
         snprintf(json, sizeof(json), "{\"enabled\":false}");
+    } else if (strcmp(action, "totp") == 0) {
+        if (argc != 2) {
+            fprintf(stderr, "Usage: tailremote direct totp on | off\n");
+            return 2;
+        }
+        if (strcmp(argv[1], "on") == 0 || strcmp(argv[1], "true") == 0) {
+            has_totp = true;
+            want_totp = true;
+        } else if (strcmp(argv[1], "off") == 0 || strcmp(argv[1], "false") == 0) {
+            has_totp = true;
+            want_totp = false;
+        } else {
+            fprintf(stderr, "Expected `on` or `off` after `tailremote direct totp`.\n");
+            return 2;
+        }
+        snprintf(json, sizeof(json), "{\"totp\":%s}", want_totp ? "true" : "false");
     } else if (strcmp(action, "rotate-token") == 0) {
         if (argc != 1) {
             fprintf(stderr, "Usage: tailremote direct rotate-token\n");
@@ -453,6 +538,7 @@ static int cmd_direct(int argc, char **argv) {
             snprintf(cfg.token, sizeof(cfg.token), "%s", manual_token);
             cfg.token_pinned = true;
         }
+        if (has_totp) cfg.totp_enabled = want_totp;
         if (has_pinned) {
             if (want_pinned && !cfg.token[0] &&
                 tr_host_generate_direct_token(cfg.token, sizeof(cfg.token)) != 0) {
@@ -481,10 +567,13 @@ static int cmd_direct(int argc, char **argv) {
             fprintf(stderr, "Failed to save Direct Network settings.\n");
             return 1;
         }
-        printf("Direct:     %s (port %u%s; starts on next `tailremote up`)\n",
+        printf("Direct:     %s (port %u%s%s%s)\n",
                cfg.enabled ? "enabled" : "disabled", (unsigned)cfg.port,
-               cfg.token_pinned ? " \xc2\xb7 token fixed" : "");
+               cfg.token_pinned ? " \xc2\xb7 token fixed" : "",
+               cfg.totp_enabled ? " \xc2\xb7 2FA codes" : "",
+               cfg.enabled ? "; starts on next `tailremote up`" : "");
         print_direct_urls(&cfg);
+        print_direct_two_factor(&cfg);
         return 0;
     }
 
@@ -492,8 +581,10 @@ static int cmd_direct(int argc, char **argv) {
     int64_t port = tr_jv_i64(tr_jv_get(resp, "port"), TR_DIRECT_DEFAULT_PORT);
     bool pinned = tr_jv_bool(tr_jv_get(resp, "tokenPinned"), false);
     const char *token = tr_jv_str(tr_jv_get(resp, "token"), "");
-    printf("Direct:     %s (port %lld%s)\n", enabled ? "enabled" : "disabled",
-           (long long)port, pinned ? " \xc2\xb7 token fixed" : "");
+    bool resp_totp = tr_jv_bool(tr_jv_get(resp, "totpEnabled"), false);
+    printf("Direct:     %s (port %lld%s%s)\n", enabled ? "enabled" : "disabled",
+           (long long)port, pinned ? " \xc2\xb7 token fixed" : "",
+           resp_totp ? " \xc2\xb7 2FA codes" : "");
     if (enabled) {
         char ips[8][64];
         size_t n = tr_tailscale_local_ipv4s(ips, 8);
@@ -501,11 +592,13 @@ static int cmd_direct(int argc, char **argv) {
             printf("URLs:\n");
             for (size_t i = 0; i < n; ++i) {
                 char url[320];
-                tr_host_format_direct_share_url(ips[i], (uint16_t)port, token, url, sizeof(url));
+                tr_host_format_direct_access_url(ips[i], (uint16_t)port, token, resp_totp,
+                                                 url, sizeof(url));
                 if (url[0]) printf("  %s\n", url);
             }
         }
     }
+    print_direct_two_factor_response(resp);
     tr_json_free(resp);
     return 0;
 }
@@ -1051,6 +1144,18 @@ static int cmd_up(int argc, char **argv) {
             cfg.direct_mode = true;
         } else if (strcmp(argv[i], "--token") == 0 && i + 1 < argc) {
             cfg.direct_token = argv[++i];
+        } else if (strcmp(argv[i], "--totp") == 0 && i + 1 < argc) {
+            const char *v = argv[++i];
+            if (strcmp(v, "on") == 0 || strcmp(v, "true") == 0) {
+                cfg.direct_totp_set = true;
+                cfg.direct_totp_enabled = true;
+            } else if (strcmp(v, "off") == 0 || strcmp(v, "false") == 0) {
+                cfg.direct_totp_set = true;
+                cfg.direct_totp_enabled = false;
+            } else {
+                fprintf(stderr, "Expected 'on' or 'off' after --totp\n");
+                return 1;
+            }
         } else if (strcmp(argv[i], "--no-serve") == 0) {
             cfg.no_serve = true;
         } else if (strcmp(argv[i], "--allow-local") == 0) {
@@ -1089,6 +1194,19 @@ static int cmd_up(int argc, char **argv) {
     printf("  Viewer URL: %s\n", tr_host_url(host));
     if (cfg.direct_mode) {
         printf("  Auth Token: %s\n", tr_host_direct_token(host));
+        if (tr_host_direct_totp_enabled(host)) {
+            printf("  Two-factor: on - viewers enter a rolling 6-digit code, not the token\n");
+            char code[TR_TOTP_CODE_LEN];
+            if (tr_totp_code_for_token(tr_host_direct_token(host), (int64_t)time(NULL), code,
+                                       sizeof(code))) {
+                printf("  2FA code:   %s\n", code);
+            }
+            char enroll[TR_TOTP_URL_MAX];
+            if (tr_totp_otpauth_url(tr_host_direct_token(host), local_host_name(), enroll,
+                                    sizeof(enroll))) {
+                printf("  Enroll URL: %s\n", enroll);
+            }
+        }
     }
     printf("Press Ctrl+C to stop.\n");
     fflush(stdout);

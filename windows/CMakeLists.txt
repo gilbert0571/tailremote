@@ -144,6 +144,7 @@ add_library(host STATIC
   host/transfer/TransferClipboard.cpp
   host/transfer/TransferClipboardBridge.cpp
   host/DirectNetwork.cpp
+  ../shared/TOTP.c
   host/mdns/DirectMdns.cpp
   host/Firewall.cpp
   host/NetworkSettings.cpp

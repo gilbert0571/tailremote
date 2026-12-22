@@ -8,8 +8,10 @@
 #include <iphlpapi.h>
 #include <windows.h>
 #include <bcrypt.h>
+#include "../../shared/TOTP.h"
 #include <array>
 #include <cstdio>
+#include <ctime>
 
 namespace tv {
 namespace {
@@ -215,6 +217,8 @@ DirectConfig parseDirectConfig(JsonVal root, bool tailscaleInstalled, const Netw
                    ? static_cast<uint16_t>(port) : DirectConfig::kDefaultPort;
     cfg.token = sub.str("token");
     cfg.tokenPinned = sub.boolean("tokenPinned", false);
+    /* Missing key means an older settings file: 2FA stays on, like every other host. */
+    cfg.totpEnabled = sub.boolean("totpEnabled", true);
     return cfg;
 }
 
@@ -231,7 +235,8 @@ bool saveDirectConfig(const DirectConfig& cfg, std::string* err) {
         sub.set("enabled", cfg.enabled)
            .set("port", cfg.port)
            .set("token", cfg.token)
-           .set("tokenPinned", cfg.tokenPinned);
+           .set("tokenPinned", cfg.tokenPinned)
+           .set("totpEnabled", cfg.totpEnabled);
     }, err);
 }
 
@@ -412,9 +417,77 @@ std::string directQRURL(const std::string& ip, uint16_t port, const std::string&
     return directShareURL(ip, port, token);
 }
 
+std::string directAccessURL(const std::string& ip, uint16_t port, const std::string& token, bool totpEnabled) {
+    return totpEnabled ? directBaseURL(ip, port) : directShareURL(ip, port, token);
+}
+
+std::string directAccessQRURL(const std::string& ip, uint16_t port, const std::string& token, bool totpEnabled) {
+    if (totpEnabled) return directTOTPEnrollURL(token);
+    return directQRURL(ip, port, token);
+}
+
+int64_t directTOTPNow() { return static_cast<int64_t>(std::time(nullptr)); }
+
+std::string directTOTPSecret(const std::string& token) {
+    char secret[TR_TOTP_SECRET_MAX]{};
+    if (!tr_totp_secret_for_token(token.c_str(), secret, sizeof(secret))) return {};
+    return secret;
+}
+
+std::string directTOTPCode(const std::string& token, int64_t unixSeconds) {
+    char code[TR_TOTP_CODE_LEN]{};
+    if (!tr_totp_code_for_token(token.c_str(), unixSeconds ? unixSeconds : directTOTPNow(), code, sizeof(code)))
+        return {};
+    return code;
+}
+
+bool isValidDirectTOTPInput(std::string_view candidate) {
+    const std::string text(candidate);
+    char digits[TR_TOTP_CODE_LEN]{};
+    return tr_totp_normalize_input(text.c_str(), digits, sizeof(digits));
+}
+
+bool directTOTPMatches(const std::string& candidate, const std::string& token, int64_t unixSeconds) {
+    return tr_totp_matches(candidate.c_str(), token.c_str(), unixSeconds ? unixSeconds : directTOTPNow(),
+                           TR_TOTP_WINDOW);
+}
+
+int directTOTPSecondsLeft(int64_t unixSeconds) {
+    return tr_totp_seconds_remaining(unixSeconds ? unixSeconds : directTOTPNow());
+}
+
+// Authenticator apps show this as the account name, so it matches the macOS LocalHostName behaviour.
+std::string directLocalHostName() {
+    static const std::string cached = [] {
+        std::wstring raw;
+        wchar_t buf[256]{};
+        DWORD chars = static_cast<DWORD>(std::size(buf));
+        if (GetComputerNameExW(ComputerNameDnsHostname, buf, &chars) && chars > 0)
+            raw.assign(buf, chars);
+        std::string name = wideToUtf8(raw);
+        for (auto& c : name) {
+            if (c == ' ' || c == '\\') c = '_';
+        }
+        while (!name.empty() && (name.back() == '.' || name.back() == '_')) name.pop_back();
+        if (name.size() > 63) name.resize(63);
+        return name.empty() ? std::string("TailRemote") : name;
+    }();
+    return cached;
+}
+
+std::string directTOTPEnrollURL(const std::string& token, const std::string& label) {
+    const std::string name = label.empty() ? directLocalHostName() : label;
+    char url[TR_TOTP_URL_MAX]{};
+    if (!tr_totp_otpauth_url(token.c_str(), name.c_str(), url, sizeof(url))) return {};
+    return url;
+}
+
 void writeDirectStatus(MutJsonVal payload, const DirectConfig& cfg, const std::string& error, bool includeToken) {
     auto ifaces = listDirectInterfaces();
-    payload.set("enabled", cfg.enabled).set("port", cfg.port).set("tokenPinned", cfg.tokenPinned);
+    payload.set("enabled", cfg.enabled)
+           .set("port", cfg.port)
+           .set("tokenPinned", cfg.tokenPinned)
+           .set("totpEnabled", cfg.totpEnabled);
     auto addresses = payload.addArr("addresses");
     std::vector<std::string> shareUrls;
     for (const auto& iface : ifaces) {
@@ -424,17 +497,26 @@ void writeDirectStatus(MutJsonVal payload, const DirectConfig& cfg, const std::s
            .set("label", iface.label)
            .set("url", directBaseURL(iface.address, cfg.port));
         if (includeToken && !cfg.token.empty()) {
-            auto share = directShareURL(iface.address, cfg.port, cfg.token);
+            auto share = directAccessURL(iface.address, cfg.port, cfg.token, cfg.totpEnabled);
             row.set("shareUrl", share);
-            row.set("qrUrl", directQRURL(iface.address, cfg.port, cfg.token));
+            if (auto qr = directAccessQRURL(iface.address, cfg.port, cfg.token, cfg.totpEnabled); !qr.empty())
+                row.set("qrUrl", qr);
             shareUrls.push_back(std::move(share));
         }
     }
     if (!error.empty()) payload.set("error", error);
     if (includeToken && !cfg.token.empty()) {
+        // Only the loopback management API reaches this branch: the panel owns the seed token
+        // (token pill, pin/rotate, fixed tokens) while viewers only ever see rolling codes.
         payload.set("token", cfg.token);
         auto urls = payload.addArr("urls");
         for (const auto& u : shareUrls) urls.push(u);
+        if (cfg.totpEnabled) {
+            if (auto code = directTOTPCode(cfg.token); !code.empty()) {
+                payload.set("totpCode", code);
+                payload.set("totpSecondsLeft", directTOTPSecondsLeft());
+            }
+        }
     }
 }
 

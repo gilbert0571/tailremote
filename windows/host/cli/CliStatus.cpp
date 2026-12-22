@@ -159,8 +159,16 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
     std::fprintf(stdout, "URL:      %s\n", url.empty() ? "(unavailable)" : url.c_str());
     if (directEnabled) {
         auto d = status["direct"];
+        std::string tokenNote = d.boolean("tokenPinned", false) ? ", token fixed" : "";
+        const bool totpOn = d.boolean("totpEnabled", true);
+        if (totpOn) tokenNote += " \u00b7 2FA codes";
         std::fprintf(stdout, "Direct:   enabled (port %d%s)\n", d.i32("port", int(DirectConfig::kDefaultPort)),
-                     d.boolean("tokenPinned", false) ? ", token fixed" : "");
+                     tokenNote.c_str());
+        if (totpOn) {
+            const std::string code = d.str("totpCode");
+            if (!code.empty())
+                std::fprintf(stdout, "2FA code: %s (seed stays local; viewers use rolling codes)\n", code.c_str());
+        }
         d["urls"].forEachArray([](JsonVal u) {
             if (u.isString()) std::fprintf(stdout, "  - %s\n", u.str().c_str());
         });

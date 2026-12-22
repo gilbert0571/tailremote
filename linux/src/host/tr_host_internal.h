@@ -96,6 +96,8 @@ struct tr_host {
     const char *device_type;
     char direct_token[65];
     bool direct_token_pinned;
+    /* Rolling 6-digit TOTP sign-in on the Direct Network listener (see shared/TOTP.h). */
+    bool direct_totp_enabled;
     char local_key[65];
     bool local_key_written;
     char url[320];

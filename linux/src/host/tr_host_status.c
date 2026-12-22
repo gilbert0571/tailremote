@@ -2,9 +2,11 @@
 #include "capture/tr_portal_session.h"
 #include "tr_settings.h"
 #include "wol/tr_wol.h"
+#include "TOTP.h"
 
 #include <fcntl.h>
 #include <math.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,6 +50,15 @@ static void write_update_json(tr_jb_t *jb, const tr_update_info_t *upd) {
         tr_jb_kv_str(jb, "state", "idle");
     }
     tr_jb_obj_end(jb);
+}
+
+/* Local management only: the panel shows the rolling code so the host owner can hand it
+   to a viewer. Viewers never see the seed token, only the codes it produces. */
+static void write_direct_totp_code(tr_jb_t *jb, const char *token) {
+    char code[TR_TOTP_CODE_LEN];
+    if (!tr_totp_code_for_token(token, (int64_t)time(NULL), code, sizeof(code))) return;
+    tr_jb_kv_str(jb, "totpCode", code);
+    tr_jb_kv_int(jb, "totpSecondsLeft", tr_totp_seconds_remaining((int64_t)time(NULL)));
 }
 
 static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool is_direct_req, size_t *out_len) {
@@ -156,6 +167,8 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
         tr_jb_kv_uint(&jb, "port", dn_port);
         tr_jb_kv_str(&jb, "token", host->direct_token);
         tr_jb_kv_bool(&jb, "tokenPinned", host->direct_token_pinned);
+        tr_jb_kv_bool(&jb, "totpEnabled", host->direct_totp_enabled);
+        if (host->direct_totp_enabled) write_direct_totp_code(&jb, host->direct_token);
         if (host->direct_error[0]) tr_jb_kv_str(&jb, "error", host->direct_error);
         tr_jb_obj_end(&jb);
     } else if (local && host->cfg.direct_mode) {
@@ -164,6 +177,8 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
         tr_jb_kv_uint(&jb, "port", host->http ? tailhttp_port(host->http) : host->cfg.port);
         tr_jb_kv_str(&jb, "token", host->direct_token);
         tr_jb_kv_bool(&jb, "tokenPinned", host->direct_token_pinned);
+        tr_jb_kv_bool(&jb, "totpEnabled", host->direct_totp_enabled);
+        if (host->direct_totp_enabled) write_direct_totp_code(&jb, host->direct_token);
         tr_jb_obj_end(&jb);
     }
 

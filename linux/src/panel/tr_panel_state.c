@@ -3,6 +3,8 @@
 #include "tr_json.h"
 #include "tr_proc.h"
 #include "tr_settings.h"
+#include "host/tr_host.h"
+#include "TOTP.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -40,15 +42,6 @@ static void update_qr_cache(tr_panel_state_t *st) {
     }
 }
 
-static bool is_short_direct_token(const char *tok) {
-    static const char alphabet[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-    if (!tok || strlen(tok) != 6) return false;
-    for (int i = 0; i < 6; ++i) {
-        if (!strchr(alphabet, tok[i])) return false;
-    }
-    return true;
-}
-
 void tr_panel_update_direct_url_and_qr(tr_panel_state_t *st) {
     if (st->direct_port == 0) st->direct_port = TR_DIRECT_DEFAULT_PORT;
 
@@ -62,17 +55,12 @@ void tr_panel_update_direct_url_and_qr(tr_panel_state_t *st) {
         st->direct_addr_index = 0;
     }
     const char *addr = st->direct_addrs[st->direct_addr_index];
-    char qr_target[300];
-    if (is_short_direct_token(st->direct_token)) {
-        snprintf(st->direct_url, sizeof(st->direct_url), "http://%s:%u/t/%s",
-                 addr, (unsigned)st->direct_port, st->direct_token);
-        snprintf(qr_target, sizeof(qr_target), "HTTP://%s:%u/T/%s",
-                 addr, (unsigned)st->direct_port, st->direct_token);
-    } else {
-        snprintf(st->direct_url, sizeof(st->direct_url), "http://%s:%u/?token=%s",
-                 addr, (unsigned)st->direct_port, st->direct_token);
-        snprintf(qr_target, sizeof(qr_target), "%s", st->direct_url);
-    }
+    char qr_target[TR_TOTP_URL_MAX];
+    tr_host_format_direct_access_url(addr, st->direct_port, st->direct_token,
+                                     st->direct_totp_enabled, st->direct_url,
+                                     sizeof(st->direct_url));
+    tr_host_format_direct_qr_target(addr, st->direct_port, st->direct_token, st->hostname,
+                                    st->direct_totp_enabled, qr_target, sizeof(qr_target));
 
     if (st->direct_qr_valid && strcmp(st->direct_qr_url, qr_target) == 0) {
         return;
@@ -415,6 +403,7 @@ static bool fetch_local_status_port(uint16_t port, tr_panel_state_t *st) {
         const char *dtok = tr_jv_str(tr_jv_get(dn, "token"), NULL);
         if (dtok) snprintf(st->direct_token, sizeof(st->direct_token), "%s", dtok);
         st->direct_token_pinned = tr_jv_bool(tr_jv_get(dn, "tokenPinned"), false);
+        st->direct_totp_enabled = tr_jv_bool(tr_jv_get(dn, "totpEnabled"), true);
         const char *derr = tr_jv_str(tr_jv_get(dn, "error"), NULL);
         snprintf(st->direct_error, sizeof(st->direct_error), "%s", derr ? derr : "");
     }
@@ -485,6 +474,7 @@ bool tr_panel_post_local_direct(uint16_t port, const char *json_body, tr_panel_s
     const char *dtok = tr_jv_str(tr_jv_get(root, "token"), NULL);
     if (dtok) snprintf(st->direct_token, sizeof(st->direct_token), "%s", dtok);
     st->direct_token_pinned = tr_jv_bool(tr_jv_get(root, "tokenPinned"), false);
+    st->direct_totp_enabled = tr_jv_bool(tr_jv_get(root, "totpEnabled"), st->direct_totp_enabled);
     st->direct_error[0] = '\0';
     tr_json_free(root);
     return true;
@@ -610,6 +600,7 @@ void tr_panel_merge_live_state(tr_panel_state_t *dst, const tr_panel_state_t *sr
         dst->direct_port = src->direct_port;
         snprintf(dst->direct_token, sizeof(dst->direct_token), "%s", src->direct_token);
         dst->direct_token_pinned = src->direct_token_pinned;
+        dst->direct_totp_enabled = src->direct_totp_enabled;
         snprintf(dst->direct_error, sizeof(dst->direct_error), "%s", src->direct_error);
 
         dst->incoming_ip_count = src->incoming_ip_count;
@@ -667,6 +658,7 @@ void tr_panel_populate_preview_state(tr_panel_state_t *st) {
     st->direct_port = TR_DIRECT_DEFAULT_PORT;
     snprintf(st->direct_token, sizeof(st->direct_token), "a8f3c92e1b4d7065");
     st->direct_token_pinned = false;
+    st->direct_totp_enabled = false;
     snprintf(st->direct_addrs[0], sizeof(st->direct_addrs[0]), "192.168.1.42");
     st->direct_addr_count = 1;
     st->direct_addr_index = 0;

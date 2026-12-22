@@ -23,6 +23,10 @@ typedef struct {
     /* When true the access token is fixed: it survives Direct Network on/off
        toggles and is never replaced by an automatic or requested rotation. */
     bool token_pinned;
+    /* Two-factor sign-in (RFC 6238 TOTP). When true viewers sign in with the rolling
+       6-digit code derived from the access token, and the token itself is refused.
+       Defaults to on, matching the macOS and Windows hosts. */
+    bool totp_enabled;
 } tr_direct_settings_t;
 
 bool tr_settings_config_dir(char *out, size_t cap);

@@ -163,7 +163,12 @@ constexpr char kEnBlob[] =
     "Virtual Display Error\0"
     "Could not set up virtual display: {error}\0"
     "Direct network couldn’t start on this port.\0"
-    "Tailscale connection hit an unexpected issue.\0";
+    "Tailscale connection hit an unexpected issue.\0"
+    "Two-step verification\0"
+    "On\0"
+    "Off\0"
+    "Viewers sign in with a 6-digit code generated from the QR code\0"
+    "Two-step verification is off · viewers enter the fixed token\0";
 
 constexpr char kZhHansBlob[] =
     "TailRemote\0"
@@ -263,7 +268,12 @@ constexpr char kZhHansBlob[] =
     "已固定\0"
     "固定后，关闭再打开直连网络仍使用当前口令\0"
     "口令已固定，关闭再打开都会沿用 · 点击解除固定\0"
-    "解除固定后才能生成新口令\0";
+    "解除固定后才能生成新口令\0"
+    "两步验证\0"
+    "已开启\0"
+    "已关闭\0"
+    "访客使用扫码生成的 6 位验证码登录\0"
+    "两步验证已关闭 · 访客直接输入固定口令\0";
 
 constexpr char kZhHantBlob[] =
     "TailRemote\0"
@@ -363,7 +373,12 @@ constexpr char kZhHantBlob[] =
     "已固定\0"
     "固定後，關閉再開啟直連網路仍使用目前權杖\0"
     "權杖已固定，關閉再開啟都會沿用 · 點擊解除固定\0"
-    "解除固定後才能產生新權杖\0";
+    "解除固定後才能產生新權杖\0"
+    "兩步驟驗證\0"
+    "已開啟\0"
+    "已關閉\0"
+    "訪客使用掃碼產生的 6 位驗證碼登入\0"
+    "兩步驟驗證已關閉 · 訪客直接輸入固定權杖\0";
 
 constexpr char kJaBlob[] =
     "TailRemote\0"
@@ -463,7 +478,12 @@ constexpr char kJaBlob[] =
     "固定済み\0"
     "固定すると接続を切り替えても同じトークンを使い続けます\0"
     "トークンは固定中 · 再度オンにしてもそのまま利用できます · クリックで解除\0"
-    "固定を解除すると新しいトークンを作成できます\0";
+    "固定を解除すると新しいトークンを作成できます\0"
+    "二段階認証\0"
+    "オン\0"
+    "オフ\0"
+    "閲覧者は QR コードから生成される 6 桁のコードでサインインします\0"
+    "二段階認証はオフ · 閲覧者は固定のトークンを入力します\0";
 
 constexpr char kKoBlob[] =
     "TailRemote\0"
@@ -563,7 +583,12 @@ constexpr char kKoBlob[] =
     "고정됨\0"
     "고정하면 연결을 껐다 켜도 같은 토큰을 사용합니다\0"
     "토큰 고정 중 · 다시 켜도 그대로 사용됩니다 · 클릭하여 해제\0"
-    "고정을 해제해야 새 토큰을 만들 수 있습니다\0";
+    "고정을 해제해야 새 토큰을 만들 수 있습니다\0"
+    "2단계 인증\0"
+    "켜짐\0"
+    "꺼짐\0"
+    "뷰어는 QR 코드로 생성된 6자리 코드로 로그인합니다\0"
+    "2단계 인증이 꺼져 있음 · 뷰어는 고정 토큰을 입력합니다\0";
 
 constexpr char kDeBlob[] =
     "TailRemote\0"
@@ -663,7 +688,12 @@ constexpr char kDeBlob[] =
     "Fixiert\0"
     "Token behalten, wenn das Direktnetzwerk aus- und wieder eingeschaltet wird\0"
     "Token fixiert · wird nach dem Einschalten weiterverwendet · klicken zum Lösen\0"
-    "Fixierung lösen, um ein neues Token zu erzeugen\0";
+    "Fixierung lösen, um ein neues Token zu erzeugen\0"
+    "Bestätigung in zwei Schritten\0"
+    "Ein\0"
+    "Aus\0"
+    "Besucher melden sich mit einem 6-stelligen Code an, der aus dem QR-Code generiert wird\0"
+    "Bestätigung in zwei Schritten ist aus · Besucher geben den festen Token ein\0";
 
 constexpr char kFrBlob[] =
     "TailRemote\0"
@@ -763,7 +793,12 @@ constexpr char kFrBlob[] =
     "Épinglé\0"
     "Conserver ce jeton quand le réseau direct est éteint puis rallumé\0"
     "Jeton épinglé · réutilisé quand vous le rallumez · cliquer pour libérer\0"
-    "Libérez le jeton épinglé pour en générer un nouveau\0";
+    "Libérez le jeton épinglé pour en générer un nouveau\0"
+    "Vérification en deux étapes\0"
+    "Activée\0"
+    "Désactivée\0"
+    "Les visiteurs se connectent avec un code à 6 chiffres généré depuis le QR code\0"
+    "Vérification en deux étapes désactivée · les visiteurs saisissent le jeton fixe\0";
 
 constexpr char kEsBlob[] =
     "TailRemote\0"
@@ -863,7 +898,12 @@ constexpr char kEsBlob[] =
     "Fijado\0"
     "Mantén este token al apagar y encender la red directa\0"
     "Token fijado · se reutiliza al volver a activarlo · haz clic para liberarlo\0"
-    "Libera el token fijado para generar uno nuevo\0";
+    "Libera el token fijado para generar uno nuevo\0"
+    "Verificación en dos pasos\0"
+    "Activada\0"
+    "Desactivada\0"
+    "Los visitantes inician sesión con un código de 6 dígitos generado desde el código QR\0"
+    "Verificación en dos pasos desactivada · los visitantes escriben el token fijo\0";
 
 constexpr char kPtBlob[] =
     "TailRemote\0"
@@ -963,7 +1003,12 @@ constexpr char kPtBlob[] =
     "Fixado\0"
     "Manter este token ao desligar e ligar a rede direta\0"
     "Token fixado · reutilizado ao reativar · clique para liberar\0"
-    "Liberte o token fixado para gerar um novo\0";
+    "Liberte o token fixado para gerar um novo\0"
+    "Verificação em duas etapas\0"
+    "Ativada\0"
+    "Desativada\0"
+    "Os visitantes entram com um código de 6 dígitos gerado pelo código QR\0"
+    "Verificação em duas etapas desativada · os visitantes digitam o token fixo\0";
 
 struct LocaleBlob {
     const char* data;

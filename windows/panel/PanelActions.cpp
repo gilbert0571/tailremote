@@ -602,6 +602,12 @@ void activate(int id) {
         sendDirectAction(doc.dump());
         return;
     }
+    case Dir2FABtn: {
+        auto doc = tv::MutJsonDoc::object();
+        doc.root().set("totp", !model.directTOTPEnabled);
+        sendDirectAction(doc.dump());
+        return;
+    }
     case DirAddrCombo: {
         std::vector<PopupMenuItem> items;
         for (size_t i = 0; i < model.directAddresses.size(); ++i) {

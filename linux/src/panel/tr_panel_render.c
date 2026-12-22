@@ -232,9 +232,11 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, double scale_x, double scal
         }
 
         const char *dsub = st->direct_error[0] ? "Direct Network needs attention"
-            : st->direct_enabled
-            ? "Accessible on your local network or VPN"
-            : "Share over LAN or VPN without Tailscale";
+            : !st->direct_enabled
+            ? "Share over LAN or VPN without Tailscale"
+            : st->direct_totp_enabled
+            ? "LAN / VPN \xc2\xb7 viewers sign in with a 6-digit code"
+            : "Accessible on your local network or VPN";
         double sub_w = l->direct_toggle.x - text_x - 12.0;
         tr_panel_draw_text_box(g, cr, dsub, text_x, l->share_card.y + 37.0,
                                sub_w, 18.0, &f_hint, st->direct_error[0] ? pal->warning : pal->fg_secondary);
@@ -349,6 +351,42 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, double scale_x, double scal
             tr_panel_draw_icon_refresh(g, cr, l->direct_rotate.x + l->direct_rotate.w * 0.5,
                                        l->direct_rotate.y + l->direct_rotate.h * 0.5,
                                        rot_locked ? pal->fg_muted : rot_hot ? pal->fg : pal->fg_secondary);
+
+            /* Two-factor sign-in pill: toggles 6-digit code sign-in on/off */
+            {
+                const char *totp_label = st->direct_totp_enabled
+                    ? "Two-factor \xc2\xb7 On" : "Two-factor \xc2\xb7 Off";
+                double totp_lw = 0.0, totp_lh = 0.0;
+                tr_panel_measure_text(g, cr, totp_label, &f_pbtn, 220.0, &totp_lw, &totp_lh);
+                double totp_w = totp_lw + 44.0;
+                if (totp_w < 112.0) totp_w = 112.0;
+                if (totp_w > l->direct_addr.w) totp_w = l->direct_addr.w;
+                l->direct_totp = (tr_rect_t){ l->direct_addr.x,
+                                              l->direct_copy.y + l->direct_copy.h + 8.0,
+                                              totp_w, 24.0 };
+                bool totp_hot = (hovered.kind == TR_HIT_DIRECT_TOTP);
+                bool totp_prs = (pressed.kind == TR_HIT_DIRECT_TOTP);
+                if (st->direct_totp_enabled) {
+                    tr_panel_fill_stroke_rounded_rect(g, cr, l->direct_totp.x, l->direct_totp.y,
+                                                      l->direct_totp.w, l->direct_totp.h, 8.0,
+                                                      totp_prs ? pal->emerald_border : pal->emerald_bg,
+                                                      totp_hot ? pal->emerald : pal->emerald_border, 1.0);
+                    tr_panel_draw_circle_dot(g, cr, l->direct_totp.x + 15.0,
+                                             l->direct_totp.y + l->direct_totp.h * 0.5, 3.5, pal->emerald);
+                    tr_panel_draw_text_box(g, cr, totp_label, l->direct_totp.x + 24.0, l->direct_totp.y,
+                                           l->direct_totp.w - 32.0, l->direct_totp.h, &f_pbtn, pal->emerald_fg);
+                } else {
+                    tr_panel_fill_stroke_rounded_rect(g, cr, l->direct_totp.x, l->direct_totp.y,
+                                                      l->direct_totp.w, l->direct_totp.h, 8.0,
+                                                      totp_prs ? pal->press : totp_hot ? pal->hover
+                                                                                       : tr_panel_rgba_with_alpha(pal->fg, 0.05),
+                                                      totp_hot ? pal->border_strong : pal->border, 1.0);
+                    tr_panel_draw_circle_dot(g, cr, l->direct_totp.x + 15.0,
+                                             l->direct_totp.y + l->direct_totp.h * 0.5, 3.5, pal->fg_muted);
+                    tr_panel_draw_text_box(g, cr, totp_label, l->direct_totp.x + 24.0, l->direct_totp.y,
+                                           l->direct_totp.w - 32.0, l->direct_totp.h, &f_pbtn, pal->fg_secondary);
+                }
+            }
 
             /* Direct QR Code Badge */
             if (st->direct_qr_valid) {

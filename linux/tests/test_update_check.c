@@ -524,9 +524,11 @@ static void test_http_update_contract(const char *host_bin) {
         setenv("XDG_RUNTIME_DIR", tmpdir, 1);
         unsetenv("WAYLAND_DISPLAY");
         unsetenv("HYPRLAND_INSTANCE_SIGNATURE");
+        /* `--totp off` keeps the seed token as the sign-in passcode: this suite signs in
+           with the token itself, and TOTP sign-in is covered by test_peers_auth. */
         char *const argv[] = {
             (char *)host_bin, "up", "--direct",
-            "--port", port_str, "--token", "TEST12",
+            "--port", port_str, "--token", "TEST12", "--totp", "off",
             "--no-serve", "--web-dir", web_dir, NULL
         };
         execv(host_bin, argv);

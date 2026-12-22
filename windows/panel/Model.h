@@ -35,6 +35,7 @@ struct Snapshot {
     bool reachable = false, login = false, remoteUnlock = false, writeFailed = false;
     bool directEnabled = false;
     bool directTokenPinned = false;
+    bool directTOTPEnabled = true;
     int directPort = tv::DirectConfig::kDefaultPort;
     std::wstring directToken, directError;
     std::vector<DirectAddress> directAddresses;
@@ -147,6 +148,7 @@ inline Snapshot fetch(std::optional<bool> setting) {
     if (auto d = status["direct"]; d.isObject()) {
         s.directEnabled = d.boolean("enabled", false);
         s.directTokenPinned = d.boolean("tokenPinned", false);
+        s.directTOTPEnabled = d.boolean("totpEnabled", true);
         s.directPort = d.i32("port", int(tv::DirectConfig::kDefaultPort));
         s.directToken = wide(d.str("token"));
         s.directError = wide(d.str("error"));

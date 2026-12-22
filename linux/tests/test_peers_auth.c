@@ -3,6 +3,7 @@
 #include "tr_json.h"
 #include "tr_settings.h"
 #include "wol/tr_wol.h"
+#include "TOTP.h"
 
 #undef NDEBUG
 #include <arpa/inet.h>
@@ -12,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 static bool g_trusted_proxy = true;
@@ -92,6 +94,7 @@ void tr_host_handle_upload(tr_host_t *h, tailhttp_conn_t *c, const tailhttp_req_
 
 typedef struct {
     int status;
+    char headers[1024];
     char body[4096];
 } http_reply_t;
 
@@ -131,6 +134,10 @@ static http_reply_t send_http(uint16_t port, const char *raw_req) {
     if (sp) rep.status = atoi(sp + 1);
     char *sep = strstr(buf, "\r\n\r\n");
     if (sep) {
+        size_t hlen = (size_t)(sep - buf);
+        if (hlen >= sizeof(rep.headers)) hlen = sizeof(rep.headers) - 1;
+        memcpy(rep.headers, buf, hlen);
+        rep.headers[hlen] = '\0';
         snprintf(rep.body, sizeof(rep.body), "%s", sep + 4);
     }
     return rep;
@@ -291,6 +298,105 @@ int main(void) {
              "Connection: close\r\n\r\n"
              "{\"enabled\":false}");
     assert(send_http(main_port, req).status == 403);
+
+    /* 7. Two-factor sign-in. With TOTP on, the seed token stops being a passcode and the
+       one-click links stop handing out a session cookie. */
+    host->direct_totp_enabled = true;
+
+    char code[TR_TOTP_CODE_LEN];
+    char wrong_code[TR_TOTP_CODE_LEN];
+    assert(tr_totp_code_for_token(host->direct_token, (int64_t)time(NULL), code, sizeof(code)));
+    /* A code from an hour away is well-formed but outside the accepted window. */
+    assert(tr_totp_code_for_token(host->direct_token, (int64_t)time(NULL) + 3600, wrong_code,
+                                  sizeof(wrong_code)));
+    assert(strcmp(code, wrong_code) != 0);
+
+    char auth_req[1024];
+    /* The seed token itself is no longer a passcode: it is not a 6-digit code, so it is
+       refused as malformed input before the code table is consulted. */
+    snprintf(auth_req, sizeof(auth_req),
+             "POST /api/auth HTTP/1.1\r\n"
+             "Host: 127.0.0.1:%u\r\n"
+             "Origin: http://127.0.0.1:%u\r\n"
+             "Content-Type: application/json\r\n"
+             "Content-Length: %u\r\n"
+             "Connection: close\r\n\r\n"
+             "{\"token\":\"%s\"}",
+             (unsigned)direct_port, (unsigned)direct_port,
+             (unsigned)(12 + strlen(host->direct_token)), host->direct_token);
+    r = send_http(direct_port, auth_req);
+    assert(r.status == 400);
+    assert(strstr(r.headers, "Set-Cookie") == NULL);
+
+    /* Too few digits is malformed as well. */
+    snprintf(auth_req, sizeof(auth_req),
+             "POST /api/auth HTTP/1.1\r\n"
+             "Host: 127.0.0.1:%u\r\n"
+             "Origin: http://127.0.0.1:%u\r\n"
+             "Content-Type: application/json\r\n"
+             "Content-Length: 17\r\n"
+             "Connection: close\r\n\r\n"
+             "{\"token\":\"12345\"}",
+             (unsigned)direct_port, (unsigned)direct_port);
+    assert(send_http(direct_port, auth_req).status == 400);
+
+    /* A six-digit code that is not the rolling code for this step fails normally. */
+    snprintf(auth_req, sizeof(auth_req),
+             "POST /api/auth HTTP/1.1\r\n"
+             "Host: 127.0.0.1:%u\r\n"
+             "Origin: http://127.0.0.1:%u\r\n"
+             "Content-Type: application/json\r\n"
+             "Content-Length: 18\r\n"
+             "Connection: close\r\n\r\n"
+             "{\"token\":\"%s\"}",
+             (unsigned)direct_port, (unsigned)direct_port, wrong_code);
+    r = send_http(direct_port, auth_req);
+    assert(r.status == 401);
+    assert(strstr(r.headers, "Set-Cookie") == NULL);
+
+    /* The rolling code signs in, and the session cookie carries the seed token so a code
+       rollover cannot disconnect a viewer that is already watching. */
+    snprintf(auth_req, sizeof(auth_req),
+             "POST /api/auth HTTP/1.1\r\n"
+             "Host: 127.0.0.1:%u\r\n"
+             "Origin: http://127.0.0.1:%u\r\n"
+             "Content-Type: application/json\r\n"
+             "Content-Length: 18\r\n"
+             "Connection: close\r\n\r\n"
+             "{\"token\":\"%s\"}",
+             (unsigned)direct_port, (unsigned)direct_port, code);
+    r = send_http(direct_port, auth_req);
+    assert(r.status == 200);
+    char cookie_hdr[128];
+    snprintf(cookie_hdr, sizeof(cookie_hdr), "tr_auth=%s", host->direct_token);
+    assert(strstr(r.headers, cookie_hdr) != NULL);
+
+    /* Both bootstrap links must not mint a cookie any more. */
+    snprintf(req, sizeof(req),
+             "GET /T/%s HTTP/1.1\r\nHost: 127.0.0.1:%u\r\nConnection: close\r\n\r\n",
+             host->direct_token, (unsigned)direct_port);
+    r = send_http(direct_port, req);
+    assert(strstr(r.headers, "Set-Cookie") == NULL);
+
+    snprintf(req, sizeof(req),
+             "GET /?token=%s HTTP/1.1\r\nHost: 127.0.0.1:%u\r\nConnection: close\r\n\r\n",
+             host->direct_token, (unsigned)direct_port);
+    r = send_http(direct_port, req);
+    assert(strstr(r.headers, "Set-Cookie") == NULL);
+
+    /* Turning 2FA back off restores the seed-token sign-in. */
+    host->direct_totp_enabled = false;
+    snprintf(auth_req, sizeof(auth_req),
+             "POST /api/auth HTTP/1.1\r\n"
+             "Host: 127.0.0.1:%u\r\n"
+             "Origin: http://127.0.0.1:%u\r\n"
+             "Content-Type: application/json\r\n"
+             "Content-Length: %u\r\n"
+             "Connection: close\r\n\r\n"
+             "{\"token\":\"%s\"}",
+             (unsigned)direct_port, (unsigned)direct_port,
+             (unsigned)(12 + strlen(host->direct_token)), host->direct_token);
+    assert(send_http(direct_port, auth_req).status == 200);
 
     tailhttp_stop(host->direct_http);
     tailhttp_destroy(host->direct_http);

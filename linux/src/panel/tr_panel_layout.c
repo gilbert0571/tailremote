@@ -211,7 +211,7 @@ void tr_panel_preferred_size(const tr_panel_state_t *st, int *out_w, int *out_h)
     int w = TR_PANEL_DEFAULT_W;
     int share_h = TR_QR_SIZE + 2 * TR_CARD_PAD;
     if (st && st->share_tab == TR_TAB_DIRECT) {
-        share_h = st->direct_enabled ? (67 + TR_CARD_PAD + TR_QR_SIZE + TR_CARD_PAD) : 72;
+        share_h = st->direct_enabled ? (67 + TR_CARD_PAD + TR_QR_SIZE + TR_CARD_PAD + 52) : 72;
     }
     int peers_y = 80 + share_h + 18 + 24;
     int peers_h = 72;
@@ -271,9 +271,10 @@ void tr_panel_compute_layout(int w, int h, const tr_panel_state_t *st, tr_layout
     if (st && st->share_tab == TR_TAB_DIRECT) {
         /* Divider at y + 66.5 (bottom 67.0); QR zone below has exact 16px top/bottom/right around 88px QR.
          * When Direct Network is on, the left column carries a third row (access token pill + pin button),
-         * so the card grows by 22px: 30 (interface) + 6 + 24 (token) + 8 + 32 (copy) fits the left column
+         * and a fourth row for the two-factor sign-in pill, so the card grows by 52px:
+         * 30 (interface) + 6 + 24 (token) + 8 + 32 (copy) + 8 + 24 (two-factor) fits the left column
          * while the peers card keeps its 72px floor above the footer at TR_PANEL_MIN_H. */
-        share_h = st->direct_enabled ? (67.0 + pad + qr_sz + pad + 22.0) : 72.0;
+        share_h = st->direct_enabled ? (67.0 + pad + qr_sz + pad + 52.0) : 72.0;
     }
     l->share_card = (tr_rect_t){ ox + m, share_y, cw, share_h };
 
@@ -333,6 +334,13 @@ void tr_panel_compute_layout(int w, int h, const tr_panel_state_t *st, tr_layout
         l->direct_copy.x + l->direct_copy.w + 8.0,
         l->direct_copy.y,
         34.0, 32.0
+    };
+    /* Two-factor sign-in pill (6-digit code vs. fixed token). tr_panel_render() re-measures the
+     * localized label and re-assigns the rect, exactly like direct_token_pill / direct_pin. */
+    l->direct_totp = (tr_rect_t){
+        l->direct_addr.x,
+        l->direct_copy.y + l->direct_copy.h + 8.0,
+        addr_w, 24.0
     };
 
     /* 3. Footer Bar (bottom 44px) */
@@ -501,6 +509,10 @@ tr_hit_t tr_panel_hit_test(const tr_layout_t *l, const tr_panel_state_t *st,
             }
             if (rect_contains(l->direct_rotate, x, y)) {
                 h.kind = TR_HIT_DIRECT_ROTATE;
+                return h;
+            }
+            if (rect_contains(l->direct_totp, x, y)) {
+                h.kind = TR_HIT_DIRECT_TOTP;
                 return h;
             }
             if (st->direct_qr_valid && rect_contains(l->direct_qr, x, y)) {

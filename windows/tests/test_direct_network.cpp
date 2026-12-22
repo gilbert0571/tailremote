@@ -3,6 +3,7 @@
 #include "mdns/DirectMdns.h"
 #include "SettingsStore.h"
 #include "WinFs.h"
+#include "../../shared/TOTP.h"
 #include <winsock2.h>
 #include <windns.h>
 #include <aclapi.h>
@@ -521,6 +522,152 @@ int main() {
               ServeRouteState::AlreadyConfigured);
         CHECK(evaluateServeConfig(serveDoc.root(), "pc.tailnet.ts.net:7443", 7443, 17581) ==
               ServeRouteState::NeedsConfigure);
+    }
+
+    // 7. Two-factor sign-in (RFC 6238): the saved flag, the links viewers get, the rolling codes
+    {
+        // A settings file from before 2FA carries no key, and 2FA stays on; explicit values win.
+        auto legacyTwoFactor = JsonDoc::parse(R"({"directNetwork":{"enabled":true,"port":8444,"token":"A3K9M7"}})");
+        CHECK(parseDirectConfig(legacyTwoFactor.root(), true).totpEnabled);
+        auto twoFactorOn = JsonDoc::parse(R"({"directNetwork":{"enabled":true,"port":8444,"token":"A3K9M7","totpEnabled":true}})");
+        CHECK(parseDirectConfig(twoFactorOn.root(), true).totpEnabled);
+        auto twoFactorOff = JsonDoc::parse(R"({"directNetwork":{"enabled":true,"port":8444,"token":"A3K9M7","totpEnabled":false}})");
+        CHECK(!parseDirectConfig(twoFactorOff.root(), true).totpEnabled);
+
+        // saveDirectConfig() spells the key exactly the way parseDirectConfig() reads it back.
+        auto savedTwoFactor = MutJsonDoc::object();
+        auto savedSub = savedTwoFactor.root().addObj("directNetwork");
+        savedSub.set("enabled", true)
+                .set("port", int(DirectConfig::kDefaultPort))
+                .set("token", "A3K9M7")
+                .set("tokenPinned", false)
+                .set("totpEnabled", false);
+        auto reloadedTwoFactor = JsonDoc::parse(savedTwoFactor.dump());
+        CHECK(reloadedTwoFactor.isObject());
+        CHECK(!parseDirectConfig(reloadedTwoFactor.root(), true).totpEnabled);
+
+        // With 2FA on the seed token never travels, so the shared address stays the bare origin.
+        CHECK(directAccessURL("192.168.1.20", 8444, "A3K9M7", true) == "http://192.168.1.20:8444");
+        CHECK(directAccessURL("192.168.1.20", 8444, "A3K9M7", true).find("/t/") == std::string::npos);
+        CHECK(directAccessURL("192.168.1.20", 8444, "MYROOM24", true).find("?token=") == std::string::npos);
+        // With 2FA off the legacy one-click link stays: /t/ for a short token, ?token= for a longer one.
+        CHECK(directAccessURL("192.168.1.20", 8444, "A3K9M7", false) == "http://192.168.1.20:8444/t/A3K9M7");
+        CHECK(directAccessURL("192.168.1.20", 8444, "MYROOM24", false) == "http://192.168.1.20:8444/?token=MYROOM24");
+
+        // The QR payload then swaps that one-click link for the authenticator enrollment.
+        CHECK(directAccessQRURL("192.168.1.20", 8444, "A3K9M7", false) == "HTTP://192.168.1.20:8444/T/A3K9M7");
+        CHECK(directAccessQRURL("192.168.1.20", 8444, "MYROOM24", false) == "http://192.168.1.20:8444/?token=MYROOM24");
+        auto enrollment = directAccessQRURL("192.168.1.20", 8444, "A3K9M7", true);
+        CHECK(enrollment.starts_with("otpauth://totp/"));
+        CHECK(enrollment.ends_with("?secret=IEZUWOKNG4&issuer=tailRemote&algorithm=SHA1&digits=6&period=30"));
+
+        // The seed token becomes the Base32 secret, and the enrollment label is the host name.
+        CHECK(directTOTPSecret("A3K9M7") == "IEZUWOKNG4");
+        CHECK(directTOTPEnrollURL("A3K9M7", "Mac-Studio") ==
+              "otpauth://totp/Mac-Studio?secret=IEZUWOKNG4&issuer=tailRemote&algorithm=SHA1&digits=6&period=30");
+        CHECK(directTOTPEnrollURL("A3K9M7", "My Mac").starts_with("otpauth://totp/My%20Mac?secret=IEZUWOKNG4"));
+        CHECK(directTOTPSecret("").empty());
+        CHECK(directTOTPEnrollURL("", "Studio").empty());
+        CHECK(directTOTPCode("", 59).empty());
+        const std::string hostName = directLocalHostName();
+        CHECK(!hostName.empty());
+        CHECK(hostName.find(' ') == std::string::npos);
+        CHECK(hostName.size() <= 63);
+
+        // RFC 6238 reference table. Base32("12345678901234567890") is the RFC's own seed, so the
+        // token-derived secret and the shared C layer are covered by the very same numbers.
+        static const struct {
+            int64_t at;
+            const char* code;
+        } kRFC6238[] = {
+            {59, "287082"},           {1111111109LL, "081804"}, {1111111111LL, "050471"},
+            {1234567890LL, "005924"}, {2000000000LL, "279037"}, {20000000000LL, "353130"},
+        };
+        const std::string rfcSeed = "12345678901234567890";
+        CHECK(directTOTPSecret(rfcSeed) == "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
+        for (const auto& entry : kRFC6238) {
+            CHECK(directTOTPCode(rfcSeed, entry.at) == entry.code);
+        }
+        char referenceCode[TR_TOTP_CODE_LEN]{};
+        CHECK(tr_totp_code_at("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 59, referenceCode, sizeof(referenceCode)));
+        CHECK(std::string(referenceCode) == "287082");
+
+        // Rolling codes tolerate one step of clock skew on either side, never two, and the seed
+        // token is never a passcode on its own.
+        const std::string seed = "A3K9M7";
+        const int64_t stamp = 1700000001LL;
+        const std::string currentCode = directTOTPCode(seed, stamp);
+        CHECK(currentCode == "938650");
+        CHECK(directTOTPMatches(currentCode, seed, stamp));
+        CHECK(directTOTPMatches("93 86-50", seed, stamp));
+        CHECK(directTOTPMatches(directTOTPCode(seed, stamp - 30), seed, stamp));
+        CHECK(directTOTPMatches(directTOTPCode(seed, stamp + 30), seed, stamp));
+        CHECK(!directTOTPMatches(directTOTPCode(seed, stamp - 60), seed, stamp));
+        CHECK(!directTOTPMatches(directTOTPCode(seed, stamp + 60), seed, stamp));
+        CHECK(!directTOTPMatches(seed, seed, stamp));
+        CHECK(!directTOTPMatches("000000", seed, stamp));
+        CHECK(!directTOTPMatches(std::string{}, seed, stamp));
+
+        // A viewer may type the code with separators, but it must be exactly six digits.
+        CHECK(isValidDirectTOTPInput("123 456"));
+        CHECK(isValidDirectTOTPInput("123-456"));
+        CHECK(isValidDirectTOTPInput("123456"));
+        CHECK(!isValidDirectTOTPInput("12345"));
+        CHECK(!isValidDirectTOTPInput("1234567"));
+        CHECK(!isValidDirectTOTPInput("abc123"));
+        CHECK(!isValidDirectTOTPInput(""));
+        CHECK(kTOTPCodeRequirement.find("6-digit") != std::string_view::npos);
+
+        // The countdown shown next to the code always points at the next rollover.
+        CHECK(directTOTPSecondsLeft(59) == 1);
+        CHECK(directTOTPSecondsLeft(60) == 30);
+        CHECK(directTOTPSecondsLeft(61) == 29);
+        const int secondsLeft = directTOTPSecondsLeft();
+        CHECK(secondsLeft >= 1 && secondsLeft <= 30);
+
+        // Panel status keeps the seed token behind the loopback API and publishes the rolling code
+        // plus a token-free share link; viewers never get anything reusable for longer than 30 s.
+        DirectConfig panelCfg;
+        panelCfg.enabled = true;
+        panelCfg.port = DirectConfig::kDefaultPort;
+        panelCfg.token = seed;
+        auto panelOn = JsonDoc::parse(directStatusDoc(panelCfg, {}, true).dump());
+        CHECK(panelOn.isObject());
+        auto onStatus = panelOn.root();
+        CHECK(onStatus.boolean("totpEnabled", false));
+        CHECK(onStatus.str("token") == seed);
+        CHECK(isValidDirectTOTPInput(onStatus.str("totpCode")));
+        CHECK(onStatus.i32("totpSecondsLeft", 0) >= 1);
+        CHECK(onStatus.i32("totpSecondsLeft", 0) <= 30);
+        CHECK(onStatus["urls"].size() == onStatus["addresses"].size());
+        bool shareLinksStayTokenFree = true;
+        onStatus["urls"].forEachArray([&shareLinksStayTokenFree, &seed](JsonVal url) {
+            const std::string link = url.str();
+            if (link.find(seed) != std::string::npos || link.find("/t/") != std::string::npos ||
+                link.find("?token=") != std::string::npos)
+                shareLinksStayTokenFree = false;
+        });
+        CHECK(shareLinksStayTokenFree);
+
+        // Without 2FA the panel falls back to the one-click link and stops publishing codes.
+        panelCfg.totpEnabled = false;
+        auto panelOff = JsonDoc::parse(directStatusDoc(panelCfg, {}, true).dump());
+        auto offStatus = panelOff.root();
+        CHECK(!offStatus.boolean("totpEnabled", true));
+        CHECK(!offStatus.contains("totpCode"));
+        bool shareLinksCarryToken = true;
+        offStatus["urls"].forEachArray([&shareLinksCarryToken, &seed](JsonVal url) {
+            if (url.str().find(seed) == std::string::npos) shareLinksCarryToken = false;
+        });
+        CHECK(shareLinksCarryToken);
+
+        // The viewer-facing status never repeats the seed token or the rolling code.
+        panelCfg.totpEnabled = true;
+        auto viewerDoc = JsonDoc::parse(directStatusDoc(panelCfg, "offline", false).dump());
+        auto viewerStatus = viewerDoc.root();
+        CHECK(!viewerStatus.contains("token"));
+        CHECK(!viewerStatus.contains("totpCode"));
+        CHECK(viewerStatus.str("error") == "offline");
     }
 
     std::puts("test_direct_network: ALL PASSED");

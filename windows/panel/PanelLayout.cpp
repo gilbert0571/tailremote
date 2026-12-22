@@ -99,7 +99,7 @@ float desiredCardHeight() {
         return (isTailscaleHttpsRequired() || isTailscaleUnexpectedError()) ? 114.0f : 72.0f;
     }
     if (model.directEnabled)
-        return model.directError.empty() ? 210.0f : 252.0f;
+        return model.directError.empty() ? 242.0f : 284.0f;
     return model.directError.empty() ? 72.0f : 114.0f;
 }
 
@@ -254,6 +254,15 @@ void layout() {
     putScrollable(DirCopyBtn, 36, cardTop + 152 + dirErrShift, 116, 30);
     putScrollable(DirResetBtn, 160, cardTop + 152 + dirErrShift, 34, 30);
     putScrollable(DirQrBtn, width - 36 - 88, cardTop + 78 + dirErrShift, 88, 88);
+    {
+        float scaleF = float(dpi * textScale) / 9600.0f;
+        int twoFAW = std::clamp(
+            int(std::ceil(measureTextWidth(controls[Dir2FABtn].text, fmtSemiBold.Get()) / scaleF)) + 30, 62,
+            std::max(62, width - 260));
+        // Caption fills the space up to a 12dip gap before the state pill, which hugs the right edge.
+        putScrollable(Dir2FACaption, 36, cardTop + 186 + dirErrShift, width - twoFAW - 84, 22);
+        putScrollable(Dir2FABtn, width - 36 - twoFAW, cardTop + 184 + dirErrShift, twoFAW, 26);
+    }
 
     layoutDevices();
 
@@ -274,7 +283,7 @@ void layout() {
     put(RemoteUnlock, unlockX, height - 35, unlockW, 24);
     put(Login, loginX, height - 35, loginW, 24);
 
-    for (int id : {RemoteUnlock, DirPortPill, DirTokenPill, DirPinBtn, DirResetBtn, FooterVersion}) {
+    for (int id : {RemoteUnlock, DirPortPill, DirTokenPill, DirPinBtn, DirResetBtn, Dir2FABtn, FooterVersion}) {
         TOOLINFOW tool{sizeof tool};
         tool.hwnd = window;
         tool.uId = id;
@@ -305,6 +314,7 @@ struct RenderCache {
     bool directError = false;
     bool directEnabled = false;
     bool directTokenPinned = false;
+    bool directTOTPEnabled = true;
     bool errHint = false;
     bool httpsReq = false;
     bool tsUnexpected = false;
@@ -362,6 +372,8 @@ void render(bool forceLayout) {
                                                                : tv::i18n::Key::DirectPinTooltip));
         updateTooltipText(DirResetBtn, T(model.directTokenPinned ? tv::i18n::Key::DirectRotateTooltipPinned
                                                                  : tv::i18n::Key::DirectRotateTooltip));
+        updateTooltipText(Dir2FABtn, T(model.directTOTPEnabled ? tv::i18n::Key::Direct2FAHelp
+                                                               : tv::i18n::Key::Direct2FAHelpOff));
         needLayout = true;
     }
 
@@ -464,6 +476,17 @@ void render(bool forceLayout) {
         needLayout = true;
     }
 
+    set(Dir2FACaption, T(tv::i18n::Key::Direct2FATitle));
+    set(Dir2FABtn, T(model.directTOTPEnabled ? tv::i18n::Key::Direct2FAOn : tv::i18n::Key::Direct2FAOff));
+    if (model.directTOTPEnabled != c.directTOTPEnabled) {
+        c.directTOTPEnabled = model.directTOTPEnabled;
+        updateTooltipText(Dir2FABtn, T(model.directTOTPEnabled ? tv::i18n::Key::Direct2FAHelp
+                                                               : tv::i18n::Key::Direct2FAHelpOff));
+        invalidateControl(Dir2FABtn);
+        // The On/Off label changes width, so the measured pill (and the row) needs a fresh layout.
+        needLayout = true;
+    }
+
     if (!model.directAddresses.empty()) {
         directAddrIndex = std::clamp(directAddrIndex, 0, int(model.directAddresses.size()) - 1);
         set(DirAddrCombo, model.directAddresses[directAddrIndex].label);
@@ -490,6 +513,8 @@ void render(bool forceLayout) {
     showIfChanged(NoInterface, showExpanded && model.directAddresses.empty());
     showIfChanged(DirTokenPill, showExpanded);
     showIfChanged(DirPinBtn, showExpanded);
+    showIfChanged(Dir2FACaption, showExpanded);
+    showIfChanged(Dir2FABtn, showExpanded);
     showIfChanged(DirCopyBtn, showExpanded);
     showIfChanged(DirResetBtn, showExpanded);
     showIfChanged(DirQrBtn, showExpanded && directQr.has_value());
@@ -500,6 +525,7 @@ void render(bool forceLayout) {
     enableIfChanged(DirCopyBtn, showExpanded && !share.empty());
     enableIfChanged(DirTokenPill, model.reachable);
     enableIfChanged(DirPinBtn, showExpanded && model.reachable);
+    enableIfChanged(Dir2FABtn, showExpanded && model.reachable);
     // A fixed token can only be replaced after it is released again.
     enableIfChanged(DirResetBtn, showExpanded && model.reachable && !model.directTokenPinned);
     enableIfChanged(DirQrBtn, showExpanded && directQr.has_value());

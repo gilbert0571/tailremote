@@ -225,7 +225,7 @@ bool checkBodyLimit(const Req& r, Res& res) {
     return true;
 }
 
-enum class DirectAuthResult { Wrong, Ok, RateLimited };
+enum class DirectAuthResult { Wrong, Malformed, Ok, RateLimited };
 
 DirectAuthResult attemptDirectTokenAuth(std::mutex& mutex, const DirectConfig& directCfg,
                                         AuthFailures& authFailures, const std::string& peer,
@@ -241,6 +241,31 @@ DirectAuthResult attemptDirectTokenAuth(std::mutex& mutex, const DirectConfig& d
         return DirectAuthResult::Ok;
     }
     recordAuthFailureLocked(authFailures, peer, now);
+    return DirectAuthResult::Wrong;
+}
+
+/* Two-factor sign-in: the typed passcode must equal the rolling TOTP code derived from the seed
+   token. The seed itself is never accepted, and the session cookie keeps using the seed so a code
+   rollover cannot disconnect a viewer that is already watching. */
+DirectAuthResult attemptDirectTOTPAuth(std::mutex& mutex, const DirectConfig& directCfg,
+                                       AuthFailures& authFailures, const std::string& peer,
+                                       const std::string& candidate, int& retryAfterOut,
+                                       std::string& matchedTokenOut) {
+    const auto now = Clock::now();
+    std::lock_guard lock(mutex);
+    retryAfterOut = rateLimitRetryAfterLocked(authFailures, peer, now);
+    if (retryAfterOut > 0) return DirectAuthResult::RateLimited;
+    if (!isValidDirectTOTPInput(candidate)) {
+        recordAuthFailureLocked(authFailures, peer, now);
+        return DirectAuthResult::Malformed;
+    }
+    if (directTOTPMatches(candidate, directCfg.token)) {
+        clearAuthFailuresLocked(authFailures, peer);
+        matchedTokenOut = directCfg.token;
+        return DirectAuthResult::Ok;
+    }
+    recordAuthFailureLocked(authFailures, peer, now);
+    retryAfterOut = rateLimitRetryAfterLocked(authFailures, peer, now);
     return DirectAuthResult::Wrong;
 }
 } // namespace
@@ -304,7 +329,9 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
         const std::string origin = "http://" + host;
         const std::string peer = directPeerIP(r);
 
-        if (r.method == "GET" && (r.path.starts_with("/T/") || r.path.starts_with("/t/"))) {
+        // Short QR/link bootstrap. With 2FA on this is refused outright: the seed token must never
+        // appear in a URL, so the link simply serves the sign-in page.
+        if (!cfgCopy.totpEnabled && r.method == "GET" && (r.path.starts_with("/T/") || r.path.starts_with("/t/"))) {
             const std::string pathToken = r.path.substr(3);
             if (!pathToken.empty() && pathToken.find('/') == std::string::npos) {
                 int retryAfter = 0;
@@ -329,7 +356,7 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
             }
         }
 
-        if (r.method == "GET" && !r.path.starts_with("/api/") && r.has_param("token")) {
+        if (!cfgCopy.totpEnabled && r.method == "GET" && !r.path.starts_with("/api/") && r.has_param("token")) {
             int retryAfter = 0;
             std::string matchedToken;
             const auto outcome = attemptDirectTokenAuth(mutex, directCfg, authFailures, peer,
@@ -442,13 +469,30 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
         }
         int retryAfter = 0;
         std::string matchedToken;
-        const auto outcome = attemptDirectTokenAuth(mutex, directCfg, authFailures, peer, trim(body.str("token")),
-                                                    retryAfter, matchedToken);
+        bool totpEnabled = false;
+        {
+            std::lock_guard lock(mutex);
+            totpEnabled = directCfg.totpEnabled;
+        }
+        const DirectAuthResult outcome =
+            totpEnabled
+                ? attemptDirectTOTPAuth(mutex, directCfg, authFailures, peer, trim(body.str("token")), retryAfter,
+                                        matchedToken)
+                : attemptDirectTokenAuth(mutex, directCfg, authFailures, peer, trim(body.str("token")), retryAfter,
+                                         matchedToken);
         if (outcome == DirectAuthResult::RateLimited) {
             replyAuthError(res, "Too many failed attempts. Try again in a minute.", 429, retryAfter);
             return;
         }
+        if (outcome == DirectAuthResult::Malformed) {
+            replyAuthError(res, std::string(kTOTPCodeRequirement), 400);
+            return;
+        }
         if (outcome == DirectAuthResult::Wrong) {
+            if (retryAfter > 0) {
+                replyAuthError(res, "Too many failed attempts. Try again in a minute.", 429, retryAfter);
+                return;
+            }
             replyAuthError(res, "Incorrect passcode.", 401);
             return;
         }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MiniQr.h"
+#include "TOTP.h"
 #include "tr_panel.h"
 #include "tr_settings.h"
 #include "tr_tailscale.h"
@@ -66,13 +67,16 @@ typedef struct {
     char direct_token[64];
     /* When true the access token is fixed: it survives Direct Network on/off toggles. */
     bool direct_token_pinned;
+    /* Two-factor sign-in: viewers type a rolling 6-digit code instead of the access token,
+       so the shareable link drops the token and the QR becomes an `otpauth://` payload. */
+    bool direct_totp_enabled;
     char direct_addrs[8][64];
     size_t direct_addr_count;
     size_t direct_addr_index;
     char direct_url[300];
     uint8_t direct_qr_buf[MINIQR_BUF_LEN];
     bool direct_qr_valid;
-    char direct_qr_url[300];
+    char direct_qr_url[TR_TOTP_URL_MAX];
     int64_t direct_copied_until_ms;
     char direct_error[128];
     bool port_editing;

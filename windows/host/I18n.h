@@ -135,6 +135,12 @@ enum class Key {
     DirectPinTooltip,
     DirectPinTooltipPinned,
     DirectRotateTooltipPinned,
+    // Two-step verification (TOTP) for Direct Network
+    Direct2FATitle,
+    Direct2FAOn,
+    Direct2FAOff,
+    Direct2FAHelp,
+    Direct2FAHelpOff,
 
     // English-only technical errors (non-English tables omit these and fall back to kEn)
     DirectStatusNoInterface,

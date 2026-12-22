@@ -522,6 +522,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             DirectConfig next = prev;
             if (body["enabled"].isBool())
                 next.enabled = body.boolean("enabled");
+            if (auto totpVal = body["totp"]; totpVal.isBool())
+                next.totpEnabled = totpVal.boolean();
             if (auto pv = body["port"]; !pv.isNull()) {
                 const int p = pv.isInt() ? pv.i32() : 0;
                 if (!pv.isInt() || !isValidDirectPort(p, netCfg.httpsPort, netCfg.localPort, listenPort))

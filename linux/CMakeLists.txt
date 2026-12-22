@@ -191,6 +191,7 @@ set(TR_LINUX_SOURCES
   src/panel/tr_panel_events.c
   src/panel/tr_panel_wayland.c
   "${TR_SHARED_DIR}/MiniQr.c"
+  "${TR_SHARED_DIR}/TOTP.c"
   src/main.c
   ${TR_WL_GENERATED_SRCS}
   ${TR_WL_GENERATED_HDRS}
@@ -527,6 +528,7 @@ if(BUILD_TESTING)
   add_executable(test_peers_auth
     tests/test_peers_auth.c
     src/host/tr_host_http.c
+    "${TR_SHARED_DIR}/TOTP.c"
     src/host/tr_host_peers.c
     src/mdns/tr_mdns.c
     ${TR_WOL_SOURCES}
@@ -541,6 +543,7 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/../tailrtc/include"
+    "${TR_SHARED_DIR}"
   )
   target_compile_definitions(test_peers_auth PRIVATE _GNU_SOURCE)
   target_compile_options(test_peers_auth PRIVATE
@@ -549,6 +552,17 @@ if(BUILD_TESTING)
   )
   target_link_libraries(test_peers_auth PRIVATE tailhttp dl pthread)
   add_test(NAME test_peers_auth COMMAND test_peers_auth)
+
+  add_executable(test_totp
+    tests/test_totp.c
+    "${TR_SHARED_DIR}/TOTP.c"
+  )
+  target_include_directories(test_totp PRIVATE "${TR_SHARED_DIR}")
+  target_compile_options(test_totp PRIVATE
+    -Wall -Wextra -Werror
+    $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>
+  )
+  add_test(NAME test_totp COMMAND test_totp)
 
   add_executable(test_mdns
     tests/test_mdns.c

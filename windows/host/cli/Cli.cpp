@@ -7,6 +7,7 @@
 #include "SettingsStore.h"
 #include "Tailnet.h"
 #include "WakeOnLAN.h"
+#include "../../shared/TOTP.h"
 #include <windows.h>
 #include <shellapi.h>
 #include <winhttp.h>
@@ -102,6 +103,8 @@ void printHelp() {
         "  tailremote direct set-token <CODE> Use your own Direct Network access token (fixes it)\n"
         "  tailremote direct pin-token        Keep the current access token across on/off\n"
         "  tailremote direct unpin-token      Release the fixed access token\n"
+        "  tailremote direct totp on|off      Two-step verification (rolling 6-digit codes)\n"
+        "  tailremote direct code             Show the current 2FA passcode and enrollment URL\n"
         "  tailremote display add [--width W] [--height H] [--hidpi]\n"
         "                                     Create or resize the virtual display\n"
         "  tailremote display remove          Remove the virtual display\n"
@@ -301,17 +304,39 @@ int runNetwork(const std::vector<std::string>& args) {
     return 0;
 }
 
+// Prints the rolling passcode derived from the local Direct Network access token, plus the
+// enrollment URL authenticator apps scan.
+int printDirectCode() {
+    DirectConfig cfg = loadDirectConfig(loadNetworkConfig());
+    if (!cfg.totpEnabled)
+        return fail("Direct Network 2FA is off. Turn it back on with `tailremote direct totp on`.");
+    const std::string code = directTOTPCode(cfg.token);
+    if (code.empty())
+        return fail("No Direct Network access token yet. Enable Direct Network with `tailremote direct on`.");
+    std::fprintf(stdout, "2FA:      on (HMAC-SHA1, %d digits, every %d s)\n", TR_TOTP_DIGITS, TR_TOTP_PERIOD);
+    std::fprintf(stdout, "Code:     %s (valid for %d s)\n", code.c_str(), directTOTPSecondsLeft());
+    if (auto enroll = directTOTPEnrollURL(cfg.token); !enroll.empty())
+        std::fprintf(stdout, "Enroll:   %s\n", enroll.c_str());
+    std::fflush(stdout);
+    return 0;
+}
+
 int runDirect(const std::vector<std::string>& args) {
     if (args.size() < 3) {
         return fail("Usage: tailremote direct on [--port N] | off | rotate-token | set-token <CODE> | pin-token | "
-                    "unpin-token");
+                    "unpin-token | totp on|off | code");
     }
     const std::string& action = args[2];
+    if (action == "code") {
+        if (args.size() != 3) return fail("Usage: tailremote direct code");
+        return printDirectCode();
+    }
     auto payloadDoc = MutJsonDoc::object();
     std::optional<bool> setEnabled;
     std::optional<int> setPort;
     std::optional<std::string> manualToken;
     std::optional<bool> pinned;
+    std::optional<bool> setTotp;
     bool rotateToken = false;
     if (action == "on") {
         setEnabled = true;
@@ -341,6 +366,12 @@ int runDirect(const std::vector<std::string>& args) {
         if (args.size() != 3) return fail("Usage: tailremote direct unpin-token");
         pinned = false;
         payloadDoc.root().set("pinned", false);
+    } else if (action == "totp") {
+        if (args.size() != 4) return fail("Usage: tailremote direct totp on|off");
+        if (args[3] == "on") setTotp = true;
+        else if (args[3] == "off") setTotp = false;
+        else return fail("Usage: tailremote direct totp on|off");
+        payloadDoc.root().set("totp", *setTotp);
     } else {
         return fail("Unknown direct subcommand: " + action);
     }
@@ -377,6 +408,7 @@ int runDirect(const std::vector<std::string>& args) {
             }
             cfg.tokenPinned = *pinned;
         }
+        if (setTotp) cfg.totpEnabled = *setTotp;
         if (rotateToken) {
             if (cfg.tokenPinned) {
                 return fail("Access token is fixed. Release it with `tailremote direct unpin-token` before generating "
@@ -394,14 +426,22 @@ int runDirect(const std::vector<std::string>& args) {
         if (!saveDirectConfig(cfg, &saveErr)) {
             return fail(saveErr.empty() ? "Could not save Direct Network settings." : saveErr);
         }
+        std::string tokenNote = cfg.tokenPinned ? ", token fixed" : "";
+        if (cfg.totpEnabled) tokenNote += " \u00b7 2FA codes";
         std::fprintf(stdout, "Direct:   %s (port %d%s; starts on next `tailremote start`)\n",
-                     cfg.enabled ? "enabled" : "disabled", cfg.port, cfg.tokenPinned ? ", token fixed" : "");
+                     cfg.enabled ? "enabled" : "disabled", cfg.port, tokenNote.c_str());
         if (cfg.enabled && !cfg.token.empty()) {
+            if (cfg.totpEnabled) {
+                if (auto code = directTOTPCode(cfg.token); !code.empty())
+                    std::fprintf(stdout, "2FA code: %s (seed stays local; viewers use rolling codes)\n", code.c_str());
+                if (auto enroll = directTOTPEnrollURL(cfg.token); !enroll.empty())
+                    std::fprintf(stdout, "Enroll:   %s\n", enroll.c_str());
+            }
             auto ifaces = listDirectInterfaces();
             if (!ifaces.empty()) {
                 std::fputs("URLs:\n", stdout);
                 for (const auto& iface : ifaces) {
-                    auto u = directShareURL(iface.address, cfg.port, cfg.token);
+                    auto u = directAccessURL(iface.address, cfg.port, cfg.token, cfg.totpEnabled);
                     std::fprintf(stdout, "  - %s\n", u.c_str());
                 }
             }
@@ -417,8 +457,15 @@ int runDirect(const std::vector<std::string>& args) {
     }
     bool enabled = parsed.root().boolean("enabled", false);
     int port = parsed.root().i32("port", int(DirectConfig::kDefaultPort));
-    std::fprintf(stdout, "Direct:   %s (port %d%s)\n", enabled ? "enabled" : "disabled", port,
-                 parsed.root().boolean("tokenPinned", false) ? ", token fixed" : "");
+    std::string tokenNote = parsed.root().boolean("tokenPinned", false) ? ", token fixed" : "";
+    const bool respTotp = parsed.root().boolean("totpEnabled", true);
+    if (respTotp) tokenNote += " \u00b7 2FA codes";
+    std::fprintf(stdout, "Direct:   %s (port %d%s)\n", enabled ? "enabled" : "disabled", port, tokenNote.c_str());
+    if (enabled && respTotp) {
+        const std::string code = parsed.root().str("totpCode");
+        if (!code.empty())
+            std::fprintf(stdout, "2FA code: %s (seed stays local; viewers use rolling codes)\n", code.c_str());
+    }
     if (enabled && parsed["urls"].isArray() && parsed["urls"].size() > 0) {
         std::fputs("URLs:\n", stdout);
         parsed["urls"].forEachArray([](JsonVal u) {

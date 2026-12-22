@@ -1,6 +1,7 @@
 #include "tr_host_internal.h"
 #include "tr_serve_error_log.h"
 #include "tr_settings.h"
+#include "TOTP.h"
 #include "wol/tr_wol.h"
 
 #include <dirent.h>
@@ -154,6 +155,34 @@ void tr_host_format_direct_share_url(const char *ip, uint16_t port, const char *
     if (!out || cap == 0) return;
     if (tr_host_is_short_direct_token(token)) {
         snprintf(out, cap, "http://%s:%u/t/%s", ip, (unsigned)port, token);
+    } else {
+        snprintf(out, cap, "http://%s:%u/?token=%s", ip, (unsigned)port, token);
+    }
+}
+
+void tr_host_format_direct_access_url(const char *ip, uint16_t port, const char *token,
+                                      bool totp_enabled, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    if (totp_enabled || !token || !token[0]) {
+        /* Two-factor sign-in: hand out the origin only, the code is typed by the viewer. */
+        snprintf(out, cap, "http://%s:%u", ip ? ip : "", (unsigned)port);
+        return;
+    }
+    tr_host_format_direct_share_url(ip, port, token, out, cap);
+}
+
+void tr_host_format_direct_qr_target(const char *ip, uint16_t port, const char *token,
+                                     const char *label, bool totp_enabled, char *out,
+                                     size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (totp_enabled) {
+        if (token && token[0]) (void)tr_totp_otpauth_url(token, label, out, cap);
+        return;
+    }
+    if (!ip || !ip[0] || !token || !token[0]) return;
+    if (tr_host_is_short_direct_token(token)) {
+        snprintf(out, cap, "HTTP://%s:%u/T/%s", ip, (unsigned)port, token);
     } else {
         snprintf(out, cap, "http://%s:%u/?token=%s", ip, (unsigned)port, token);
     }
@@ -509,6 +538,7 @@ tr_host_t *tr_host_create(const tr_host_config_t *cfg) {
     host->device_type = detect_device_type();
 
     host->direct_port = TR_DIRECT_DEFAULT_PORT;
+    host->direct_totp_enabled = true;
     if (!cfg->direct_mode) {
         tr_direct_settings_t ds;
         tr_settings_load_direct(&ds);
@@ -520,6 +550,10 @@ tr_host_t *tr_host_create(const tr_host_config_t *cfg) {
             snprintf(host->direct_token, sizeof(host->direct_token), "%s", ds.token);
         }
         host->direct_token_pinned = ds.token_pinned;
+        host->direct_totp_enabled = ds.totp_enabled;
+    }
+    if (cfg->direct_totp_set) {
+        host->direct_totp_enabled = cfg->direct_totp_enabled;
     }
     if (cfg->direct_token && cfg->direct_token[0]) {
         snprintf(host->direct_token, sizeof(host->direct_token), "%s", cfg->direct_token);
@@ -592,8 +626,9 @@ int tr_host_start(tr_host_t *host) {
     if (host->cfg.direct_mode) {
         char ips[4][64];
         size_t n = tr_tailscale_local_ipv4s(ips, 4);
-        tr_host_format_direct_share_url(n > 0 ? ips[0] : "127.0.0.1", bound_port,
-                                        host->direct_token, host->url, sizeof(host->url));
+        tr_host_format_direct_access_url(n > 0 ? ips[0] : "127.0.0.1", bound_port,
+                                         host->direct_token, host->direct_totp_enabled,
+                                         host->url, sizeof(host->url));
     } else if (host->ts.running && host->ts.url[0] && !host->cfg.no_serve) {
         char serr[256] = {0};
         if (tr_tailscale_serve_start(bound_port, host->cfg.https_port, serr, sizeof(serr)) == 0) {
@@ -795,4 +830,8 @@ void tr_host_sync_direct_mdns(tr_host_t *host) {
 
 const char *tr_host_direct_token(const tr_host_t *host) {
     return host ? host->direct_token : "";
+}
+
+bool tr_host_direct_totp_enabled(const tr_host_t *host) {
+    return host ? host->direct_totp_enabled : false;
 }

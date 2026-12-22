@@ -187,7 +187,7 @@ enum {
     TR_PANEL_MIN_W     = 380,
     TR_PANEL_MAX_W     = 560,
     TR_PANEL_DEFAULT_H = 532,
-    TR_PANEL_MIN_H     = 448,
+    TR_PANEL_MIN_H     = 478, /* Direct Network card carries 4 left-column rows */
     TR_PANEL_MAX_H     = 680,
     TR_SHADOW_PAD      = 34,
     TR_OUTER_MARGIN    = 18,
@@ -226,6 +226,7 @@ typedef enum {
     TR_HIT_DIRECT_COPY,
     TR_HIT_DIRECT_ROTATE,
     TR_HIT_DIRECT_QR,
+    TR_HIT_DIRECT_TOTP,
     TR_HIT_FOOTER_VERSION,
     TR_HIT_FOOTER_UPDATE,
     TR_HIT_LAUNCH_LOGIN,
@@ -270,6 +271,7 @@ typedef struct {
     tr_rect_t direct_copy;
     tr_rect_t direct_rotate;
     tr_rect_t direct_qr;
+    tr_rect_t direct_totp;
 
     double peers_title_y;
     tr_rect_t peers_card;

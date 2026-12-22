@@ -15,6 +15,9 @@ struct DirectConfig {
     bool tokenPinned = false;
     uint16_t port = kDefaultPort;
     std::string token;
+    // Two-step verification: the access token becomes the RFC 6238 seed and viewers sign in with
+    // a rolling 6-digit code, so the long-lived token never travels over the network.
+    bool totpEnabled = true;
 };
 
 struct DirectInterface {
@@ -61,6 +64,24 @@ std::string resolveDirectHostIP(const std::string& hostHeader,
 std::string directBaseURL(const std::string& ip, uint16_t port);
 std::string directShareURL(const std::string& ip, uint16_t port, const std::string& token);
 std::string directQRURL(const std::string& ip, uint16_t port, const std::string& token);
+
+// Address handed to viewers. With 2FA on the seed token must never appear in the link, so the
+// shared address is the bare origin and the passcode is the rolling code; the QR payload then
+// carries the `otpauth://` enrollment code instead of a one-click link.
+std::string directAccessURL(const std::string& ip, uint16_t port, const std::string& token, bool totpEnabled);
+std::string directAccessQRURL(const std::string& ip, uint16_t port, const std::string& token, bool totpEnabled);
+
+// MARK: TOTP (RFC 6238) passcodes shared with the macOS and Linux hosts
+inline constexpr std::string_view kTOTPCodeRequirement = "Enter the 6-digit code.";
+
+int64_t directTOTPNow();
+std::string directTOTPSecret(const std::string& token);
+std::string directTOTPCode(const std::string& token, int64_t unixSeconds = 0);
+bool isValidDirectTOTPInput(std::string_view candidate);
+bool directTOTPMatches(const std::string& candidate, const std::string& token, int64_t unixSeconds = 0);
+int directTOTPSecondsLeft(int64_t unixSeconds = 0);
+std::string directLocalHostName();
+std::string directTOTPEnrollURL(const std::string& token, const std::string& label = {});
 void writeDirectStatus(MutJsonVal out, const DirectConfig& cfg, const std::string& error, bool includeToken);
 MutJsonDoc directStatusDoc(const DirectConfig& cfg, const std::string& error, bool includeToken);
 
