@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 350" width="900" height="350" role="img" aria-label="Table of three parallel macOS lanes: the official app, the custom fork app, and the dev app, each with its own bundle id, settings directory, loopback port, daemon label and signing identity">
+  <title>Three parallel lanes on one machine</title>
+  <desc>The official app, the custom fork install, and the local dev build each get their own bundle id, settings directory, loopback port, LaunchDaemon label and login item so nothing collides.</desc>
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Inter, sans-serif; }
+      .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+    </style>
+    <linearGradient id="bgForkLight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#eef2ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="900" height="350" rx="18" fill="url(#bgForkLight)"/>
+  <rect x="0.5" y="0.5" width="899" height="349" rx="17.5" fill="none" stroke="#0f172a" stroke-opacity="0.10"/>
+  <defs><marker id="ar_bgForkLight" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="rgba(15,23,42,0.22)"/></marker></defs>
+  <text x="22" y="42" class="sans" font-size="19" font-weight="700" fill="#0f172a">Parallel lanes on one machine</text>
+  <text x="878" y="42" class="mono" font-size="11.5" font-weight="500" fill="#64748b" text-anchor="end">macOS · nothing collides</text>
+  <rect x="22" y="66" width="272" height="92" rx="12" fill="rgba(15,23,42,0.045)"/>
+  <rect x="22.5" y="66.5" width="271" height="91" rx="11.5" fill="none" stroke="#0f172a" stroke-opacity="0.12"/>
+  <text x="38" y="90" class="sans" font-size="10.5" font-weight="700" fill="#64748b">OFFICIAL</text>
+  <text x="38" y="114" class="mono" font-size="10" font-weight="600" fill="#0f172a">/Applications/TailRemote.app</text>
+  <text x="38" y="132" class="mono" font-size="10.5" font-weight="600" fill="#1e293b">com.reddawn.tailremote</text>
+  <text x="38" y="150" class="sans" font-size="10.5" font-weight="500" fill="#64748b">updater lane</text>
+  <rect x="310" y="66" width="272" height="92" rx="12" fill="#04785714"/>
+  <rect x="310.5" y="66.5" width="271" height="91" rx="11.5" fill="none" stroke="#0f172a" stroke-opacity="0.12"/>
+  <text x="326" y="90" class="sans" font-size="10.5" font-weight="700" fill="#047857">CUSTOM</text>
+  <text x="326" y="114" class="mono" font-size="10" font-weight="600" fill="#0f172a">~/Applications/TailRemote Custom.app</text>
+  <text x="326" y="132" class="mono" font-size="10.5" font-weight="600" fill="#059669">com.reddawn.tailremote.custom</text>
+  <text x="326" y="150" class="sans" font-size="10.5" font-weight="500" fill="#64748b">this fork installed</text>
+  <rect x="598" y="66" width="272" height="92" rx="12" fill="#04785714"/>
+  <rect x="598.5" y="66.5" width="271" height="91" rx="11.5" fill="none" stroke="#0f172a" stroke-opacity="0.12"/>
+  <text x="614" y="90" class="sans" font-size="10.5" font-weight="700" fill="#047857">DEV</text>
+  <text x="614" y="114" class="mono" font-size="10" font-weight="600" fill="#0f172a">macos/.build/TailRemote Dev.app</text>
+  <text x="614" y="132" class="mono" font-size="10.5" font-weight="600" fill="#059669">com.reddawn.tailremote.dev</text>
+  <text x="614" y="150" class="sans" font-size="10.5" font-weight="500" fill="#64748b">rebuilds, isolated data</text>
+  <rect x="16" y="161" width="868" height="26" rx="6" fill="rgba(15,23,42,0.03)"/>
+  <text x="22" y="178" class="sans" font-size="11.5" font-weight="700" fill="#64748b">settings</text>
+  <text x="150" y="178" class="mono" font-size="10.5" font-weight="600" fill="#475569">~/Library/Application Support/TailRemote/</text>
+  <text x="430" y="178" class="mono" font-size="10.5" font-weight="600" fill="#059669">…/TailRemote Custom/</text>
+  <text x="606" y="178" class="mono" font-size="10.5" font-weight="600" fill="#059669">macos/.build/devdata/</text>
+  <text x="22" y="204" class="sans" font-size="11.5" font-weight="700" fill="#64748b">loopback</text>
+  <text x="150" y="204" class="mono" font-size="10.5" font-weight="600" fill="#475569">127.0.0.1:17581</text>
+  <text x="430" y="204" class="mono" font-size="10.5" font-weight="600" fill="#059669">127.0.0.1:17592</text>
+  <text x="606" y="204" class="mono" font-size="10.5" font-weight="600" fill="#059669">127.0.0.1:17591</text>
+  <rect x="16" y="213" width="868" height="26" rx="6" fill="rgba(15,23,42,0.03)"/>
+  <text x="22" y="230" class="sans" font-size="11.5" font-weight="700" fill="#64748b">https / direct</text>
+  <text x="150" y="230" class="mono" font-size="10.5" font-weight="600" fill="#475569">7443 / 8444</text>
+  <text x="430" y="230" class="mono" font-size="10.5" font-weight="600" fill="#059669">7443 / 8444</text>
+  <text x="606" y="230" class="mono" font-size="10.5" font-weight="600" fill="#059669">7445 / 8445</text>
+  <text x="22" y="256" class="sans" font-size="11.5" font-weight="700" fill="#64748b">daemon label</text>
+  <text x="150" y="256" class="mono" font-size="10.5" font-weight="600" fill="#475569">.daemon</text>
+  <text x="430" y="256" class="mono" font-size="10.5" font-weight="600" fill="#059669">.custom.daemon</text>
+  <text x="606" y="256" class="mono" font-size="10.5" font-weight="600" fill="#059669">.dev.daemon</text>
+  <rect x="16" y="265" width="868" height="26" rx="6" fill="rgba(15,23,42,0.03)"/>
+  <text x="22" y="282" class="sans" font-size="11.5" font-weight="700" fill="#64748b">signing</text>
+  <text x="150" y="282" class="mono" font-size="10.5" font-weight="600" fill="#475569">Developer ID + notarized</text>
+  <text x="430" y="282" class="mono" font-size="10.5" font-weight="600" fill="#059669">self-signed dev identity</text>
+  <text x="606" y="282" class="mono" font-size="10.5" font-weight="600" fill="#059669">self-signed dev identity</text>
+  <text x="22" y="324" class="mono" font-size="11" font-weight="600" fill="#1e293b">a stable self-signed code-signing identity is what keeps Screen Recording &amp; Accessibility grants alive across rebuilds</text>
+</svg>

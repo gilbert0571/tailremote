@@ -42,6 +42,115 @@
 
 <br />
 
+## What This Fork Changes
+
+Upstream is open-source but closed to pull requests, so this branch keeps the changes a self-hosted tailnet actually needs: configurable ports and control server, pinned/manual access tokens, rolling TOTP sign-in, parallel install lanes with a signing identity that survives rebuilds, and touch/modifier fixes. Everything below is implemented on all three hosts (macOS · Windows · Linux) unless noted.
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/fork-endpoints-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/fork-endpoints-light.svg" />
+  <img src="docs/assets/fork-endpoints-dark.svg" width="900" alt="Configurable endpoints diagram: Tailscale Serve HTTPS port 7443 proxied to the loopback panel listener 17581, Direct Network LAN/VPN listener 8444, control plane official Tailscale or a self-hosted Headscale base URL, and a configurable Tailscale CLI path" />
+</picture>
+</div>
+
+<br />
+
+### Every endpoint is a setting
+
+| Setting | Default | This fork |
+| :--- | :--- | :--- |
+| Serve HTTPS port (where viewers connect) | `7443` | configurable per host |
+| Loopback panel listener | `17581` | configurable per host |
+| **Direct Network (LAN / VPN) port** | **`8444`** | was `7444` upstream |
+| Tailnet control server | official Tailscale | point it at a self-hosted **Headscale** base URL |
+| Tailscale CLI path | built-in candidate list | any absolute path, tried first |
+
+```sh
+tailremote network show                          tailremote network https-port <N>
+tailremote network control-url <URL|"" >         tailremote network cli-path <PATH|"" >
+tailremote direct set-token <CODE>               tailremote direct pin-token | unpin-token
+tailremote direct totp on|off                    tailremote direct code
+```
+
+**Official Tailscale, Headscale, or any other WireGuard data plane** - the host learns its node identity by asking a `tailscale`-compatible CLI for its status, so the configured path is tried before the built-in candidates (the official app is still verified by Team ID; a custom path just has to live in a trusted directory). The Serve / CertDomain checks then run against whichever control server you configured, so MagicDNS plus certificate issuance has to be enabled there - on Headscale that means the control server must be able to hand out a real certificate for the node's domain. If your data plane cannot do Serve at all (a **sing-box** Tailscale endpoint, for example), run the host in **LAN / VPN (Direct Network)** mode: it listens on its own port and needs nothing from Tailscale, which is exactly why that port became a first-class setting.
+
+<br />
+
+### Rolling TOTP sign-in derived from the access token
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/fork-totp-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/fork-totp-light.svg" />
+  <img src="docs/assets/fork-totp-dark.svg" width="900" alt="TOTP flow: the Direct Network access token is the seed, Base32 encoded into an otpauth enrollment payload, enrolled in any authenticator app, and turned into a rolling six digit code every 30 seconds" />
+</picture>
+</div>
+
+<br />
+
+- `otpauth://totp/<LocalHostName>?secret=<Base32(Token)>&issuer=tailRemote&algorithm=SHA1&digits=6&period=30` - the Direct Network token *is* the seed, Base32 encoded, so while 2FA is on the long-lived secret never travels over the wire and is not a usable passcode by itself.
+- One self-contained C11 implementation ([`shared/TOTP.c`](shared/TOTP.c): HMAC-SHA1, 6 digits, 30 s period, +/-1 step tolerance for clock skew) - no crypto library pulled in, and all three hosts derive identical codes.
+- With 2FA on, the share button copies the **address**, and the rolling code is copy-on-click with a fixed-width countdown so the card never reflows.
+- CLI: `tailremote direct code` prints the current code, `tailremote direct set-token <CODE>` sets and fixes the seed.
+
+<br />
+
+### Pinned and manual tokens in LAN / VPN mode
+
+Pinning is a full-size button on the Direct Network card rather than a mini control: while a token is pinned the rotate control greys out, and switching Direct Network off and back on reloads the pinned token instead of rolling a new one. Manual tokens are set from the same card or with `tailremote direct set-token <CODE>`.
+
+<br />
+
+### Self-update removed, version comes from git tags
+
+The updater and its hooks are gone on every surface - a fork should not pull a build off upstream's feed. `macos/version.sh` stamps the closest tag into the bundle instead, so the footer reads exactly the tag you cut (`v2.4.0-dev.4` -> `2.4.0-dev.4`).
+
+<br />
+
+### Parallel lanes, and a signing identity that survives rebuilds
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/fork-lanes-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/fork-lanes-light.svg" />
+  <img src="docs/assets/fork-lanes-dark.svg" width="900" alt="Three parallel macOS lanes, official, custom and dev, each with its own bundle id, settings directory, loopback port, daemon label and signing identity" />
+</picture>
+</div>
+
+<br />
+
+`macos/scripts/` keeps the local lanes apart: bundle id, settings directory, loopback port, LaunchDaemon label, login item and key file are all per lane, so the official app, this fork's install, and the dev build can all run at the same time. Locally built bundles are signed with a stable self-signed identity (`macos/scripts/dev-codesign.sh`), which is what keeps Screen Recording and Accessibility grants alive across rebuilds - ad-hoc signing binds them to the build's cdhash, so every rebuild used to re-prompt.
+
+<br />
+
+### Windows modifier keys
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/fork-modifiers-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/fork-modifiers-light.svg" />
+  <img src="docs/assets/fork-modifiers-dark.svg" width="900" alt="Truth table for the swap LCtrl and Cmd setting, off and on, for left Ctrl, right Ctrl and the Windows key" />
+</picture>
+</div>
+
+<br />
+
+The switch swaps **left** Ctrl only, so Windows chords keep working:
+
+| Switch | Press LCtrl | Press RCtrl | Press Win |
+| :--- | :--- | :--- | :--- |
+| off | LCtrl | RCtrl | **Cmd** |
+| on | **Cmd** | RCtrl | LCtrl |
+
+<br />
+
+### Phones & tablets
+
+Where the Screen Orientation API is missing (iOS Safari), the toolbar's landscape button becomes the fullscreen toggle - without it a touch viewer could enter fullscreen but never leave it.
+
+<br />
+
 ## Real-World Benchmark
 
 <div align="center">

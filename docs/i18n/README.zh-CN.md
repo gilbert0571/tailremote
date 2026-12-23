@@ -42,6 +42,115 @@
 
 <br />
 
+## 本分支（修改版）新增内容
+
+上游虽然是开源的，但不接受 PR，所以自己需要的改动都留在本分支：端口与控制面板可配置、Token 可固定/手动设定、TOTP 动态口令、多套安装车道互不冲突、以及触屏与按键映射的修正。除特别说明外，macOS · Windows · Linux 三端均已实现。
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/fork-endpoints-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="../assets/fork-endpoints-light.svg" />
+  <img src="../assets/fork-endpoints-dark.svg" width="900" alt="可配置的网络端点：Tailscale Serve HTTPS 端口 7443、回环面板监听 17581、Direct Network（LAN/VPN）监听 8444，控制面可选官方 Tailscale 或自建 Headscale，Tailscale CLI 路径亦可指定" />
+</picture>
+</div>
+
+<br />
+
+### 所有端点都是配置项
+
+| 配置 | 默认值 | 本分支 |
+| :--- | :--- | :--- |
+| Serve HTTPS 端口（观看端连接处） | `7443` | 每台机器可改 |
+| 回环面板监听端口 | `17581` | 每台机器可改 |
+| **Direct Network（LAN / VPN）端口** | **`8444`** | 上游原本是 `7444` |
+| 控制面（control server） | 官方 Tailscale | 可填自建 **Headscale** 地址 |
+| Tailscale CLI 路径 | 内置候选列表 | 可指定任意绝对路径，优先使用 |
+
+```sh
+tailremote network show                          tailremote network https-port <N>
+tailremote network control-url <URL|"" >         tailremote network cli-path <PATH|"" >
+tailremote direct set-token <CODE>               tailremote direct pin-token | unpin-token
+tailremote direct totp on|off                    tailremote direct code
+```
+
+**官方 Tailscale、Headscale 或其它 WireGuard 实现都能用** —— 被控端是通过 `tailscale` 兼容命令行读取节点身份的，所以你先配置的命令路径会排在内置候选之前（官方 App 仍会校验 Team ID，自定义路径只要放在可信目录里即可）。Serve / CertDomain 的检查是相对于你所配置的控制面进行的，因此那边必须开启 MagicDNS 与证书签发；用 Headscale 就意味着控制端要能为该节点域名签发真实证书。如果你的数据面根本不支持 Serve（例如 **sing-box** 的 Tailscale 端点），就直接用 **LAN / VPN（Direct Network）** 模式：它监听自己的端口、完全不依赖 Tailscale —— 这也是把该端口做成正式配置项的原因。
+
+<br />
+
+### 由 Access Token 派生的 TOTP 动态口令
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/fork-totp-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="../assets/fork-totp-light.svg" />
+  <img src="../assets/fork-totp-dark.svg" width="900" alt="TOTP 流程：Direct Network 的 Token 作为种子，Base32 编码后组成 otpauth 注册信息，任意验证器 App 扫码即可得到每 30 秒滚动的 6 位口令" />
+</picture>
+</div>
+
+<br />
+
+- `otpauth://totp/<LocalHostName>?secret=<Base32(Token)>&issuer=tailRemote&algorithm=SHA1&digits=6&period=30` —— Direct Network 的 Token 本身就是种子（Base32 编码），开启 2FA 后长期密钥不会走网络，也不能直接当口令用。
+- 统一用自研的 C11 实现（[`shared/TOTP.c`](../shared/TOTP.c)：HMAC-SHA1、6 位、30 秒、容许 ±1 个时间步），不引入任何加密库，三端算出的口令完全一致。
+- 开启 2FA 后，分享按钮复制的是**地址**，动态口令点击即复制，倒计时宽度固定，卡片不会因为秒数变化而抖动。
+- 命令行：`tailremote direct code` 打印当前口令，`tailremote direct set-token <CODE>` 设定并固定种子。
+
+<br />
+
+### LAN / VPN 模式下的固定 Token 与手动 Token
+
+固定按钮做成了正常尺寸的按钮，不是小图标：固定之后「刷新/重新生成」按钮会变灰，关闭再打开 Direct Network 也会加载固定前的 Token，而不是新生成一个。手动 Token 可以在同一张卡片上设定，也可以用 `tailremote direct set-token <CODE>`。
+
+<br />
+
+### 移除自动更新，版本号取自 git tag
+
+各端的自动更新及其钩子都已移除 —— fork 不应该被上游的更新源拉走。`macos/version.sh` 改为取最近的 tag 写进 bundle，页脚显示的就是你打的 tag（`v2.4.0-dev.4` → `2.4.0-dev.4`）。
+
+<br />
+
+### 多套车道并行，签名身份重建不掉授权
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/fork-lanes-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="../assets/fork-lanes-light.svg" />
+  <img src="../assets/fork-lanes-dark.svg" width="900" alt="macOS 上并行的三条车道：官方版、本 fork 安装版、开发版，各自的 bundle id、配置目录、回环端口、守护进程标签与签名身份都独立" />
+</picture>
+</div>
+
+<br />
+
+`macos/scripts/` 把本地各车道彻底分开：bundle id、配置目录、回环端口、LaunchDaemon 标签、登录项与密钥文件都是每车道一份，官方版、本 fork 安装版和开发版可以同时运行。本地构建的 bundle 使用稳定的自签名身份签名（`macos/scripts/dev-codesign.sh`），这样每次重建之后「屏幕录制」与「辅助功能」授权仍然有效 —— 临时签名（ad-hoc）绑的是构建的 cdhash，每次重建都会重新弹窗。
+
+<br />
+
+### Windows 修饰键
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/fork-modifiers-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="../assets/fork-modifiers-light.svg" />
+  <img src="../assets/fork-modifiers-dark.svg" width="900" alt="互换 LCtrl / Cmd 开关的真值表：开关关闭与开启两种情况下，左 Ctrl、右 Ctrl、Windows 键分别发送给服务端的按键" />
+</picture>
+</div>
+
+<br />
+
+开关只互换**左** Ctrl，Windows 的快捷键组合因此仍然正常：
+
+| 开关 | 按下 LCtrl | 按下 RCtrl | 按下 Win |
+| :--- | :--- | :--- | :--- |
+| 关闭 | LCtrl | RCtrl | **Cmd** |
+| 开启 | **Cmd** | RCtrl | LCtrl |
+
+<br />
+
+### 手机 / 平板
+
+在缺少 Screen Orientation API 的浏览器上（例如 iOS Safari），工具栏上的横屏按钮会变成全屏开关 —— 没有它，触屏端就只能进入全屏却再也退不出来。
+
+<br />
+
 ## 快速开始
 
 让你的 Agent 自动安装：
