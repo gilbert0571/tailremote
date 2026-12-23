@@ -1,5 +1,5 @@
 import { setReliableChannelCloseHandler } from './input-sender.js';
-import { canSwapCtrlCmd, isClipboardShortcut, isMetaCode, modifierBits, swapCodes, swapModBits } from './input-soft-keyboard.js';
+import { canSwapCtrlCmd, ctrlSwapModBits, isClipboardShortcut, isMetaCode, modifierBits, wireKeyCode } from './input-soft-keyboard.js';
 import { installTouchInput } from './input-touch.js';
 import { extractClipboardData } from './transfer-clipboard.js';
 
@@ -194,7 +194,13 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   const pendingModReleases = new Map();
   const { latched } = state;
   const swapEnabled = () => Boolean(getSwapCtrlCmd?.() && canSwapCtrlCmd(getHost?.()?.platform, touchViewer));
-  const mapWireCode = (code) => (swapEnabled() ? (swapCodes[code] || code) : code);
+  const mapWireCode = (code) => wireKeyCode(code, swapEnabled());
+  // The wire only has one Ctrl bit, so which side is physically held decides it.
+  const rightCtrlOnly = () =>
+    (held.has('ControlRight') || latched.has('ControlRight')) &&
+    !(held.has('ControlLeft') || latched.has('ControlLeft'));
+  const swapFlags = (rawFlags) =>
+    swapEnabled() ? ctrlSwapModBits(rawFlags, rightCtrlOnly()) : rawFlags;
   const hasPhysicalMeta = () => held.has('MetaLeft') || held.has('MetaRight');
   const hasPhysicalControl = () =>
     held.has('ControlLeft') || held.has('ControlRight') ||
@@ -249,13 +255,11 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   }
   function modifiers(event) {
     let flags = rawEventModifiers(event);
-    if (swapEnabled()) flags = swapModBits(flags);
     for (const code of latched) flags |= modifierBits[code];
-    return flags;
+    return swapFlags(flags);
   }
   function eventModifiers(event) {
-    const flags = rawEventModifiers(event);
-    return swapEnabled() ? swapModBits(flags) : flags;
+    return swapFlags(rawEventModifiers(event));
   }
   function key(action, code, flags = 0, repeat = false) {
     flushPendingTapRef?.();
@@ -518,7 +522,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       if (!code) return;
     }
     const rawMods = rawEventModifiers(event);
-    const mods = swapEnabled() ? swapModBits(rawMods) : rawMods;
+    const mods = swapFlags(rawMods);
     if (down && getHost?.()?.platform === 'windows' &&
         (mods & 2) && (mods & 4) && !(mods & 8) &&
         (code === 'End' || code === 'Delete')) {

@@ -138,6 +138,7 @@ export function renderStreamPanel({
   if (canSwapCtrlCmd(getHost()?.platform, touchViewer)) {
     segmentedField(details, t('panel.swapCtrlCmd'), [['off', t('panel.off')], ['on', t('panel.on')]],
       getSwapCtrlCmd?.() ? 'on' : 'off', (v) => setSwapCtrlCmd?.(v === 'on'));
+    details.append(el('p', t('panel.swapCtrlCmdDesc'), 'sub'));
   }
   const readings = el('dl', null, 'readings');
   function reading(label) {

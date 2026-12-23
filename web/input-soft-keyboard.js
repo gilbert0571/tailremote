@@ -8,14 +8,32 @@ export const modifierBits = {
   MetaLeft: 8,
   MetaRight: 8,
 };
+// A Windows keyboard reports its logo key as OSLeft/OSRight, which the host key
+// tables have no entry for, so rename it to the Command key it already acts as.
+export const logoCodes = { OSLeft: 'MetaLeft', OSRight: 'MetaRight' };
+
+// Only the left Ctrl joins the swap: it takes over Command, the logo key takes
+// over left Ctrl, and the right Ctrl stays a real Ctrl the whole time.
 export const swapCodes = {
   ControlLeft: 'MetaLeft',
-  ControlRight: 'MetaRight',
   MetaLeft: 'ControlLeft',
   MetaRight: 'ControlRight',
 };
 export const isMetaCode = (code) => code === 'MetaLeft' || code === 'MetaRight';
-export const swapModBits = (flags) => (flags & ~10) | ((flags & 2) << 2) | ((flags & 8) >> 2);
+
+export function wireKeyCode(code, swap = false) {
+  const role = logoCodes[code] || code;
+  return swap ? swapCodes[role] || role : role;
+}
+
+// The wire modifier bits cannot tell the two Ctrl keys apart, so the caller says
+// which side is held: right Ctrl keeps its Ctrl bit, left Ctrl gives it to Command.
+export function ctrlSwapModBits(flags, rightCtrlOnly = false) {
+  let out = flags & ~10;
+  if (flags & 8) out |= 2;
+  if (flags & 2) out |= rightCtrlOnly ? 2 : 8;
+  return out;
+}
 
 export function canSwapCtrlCmd(hostPlatform, touchViewer = false) {
   if (touchViewer || !hostPlatform) return false;

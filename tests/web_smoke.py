@@ -678,7 +678,7 @@ def main() -> int:
             if kb_check != {"lockCalls": [[]], "unlockCalls": 1, "tabPrevented": True}:
                 raise RuntimeError(f"Unexpected fullscreen Keyboard Lock check result: {kb_check!r}")
 
-            # 6) Cross-OS Swap Ctrl / Cmd toggles and swaps ControlLeft <-> MetaLeft in binary DataChannel frames
+            # 6) Cross-OS Swap LCtrl / Cmd toggles and swaps ControlLeft <-> MetaLeft in binary DataChannel frames
             run_swap_ctrl_cmd_check(cdp, session_id, status_state, wait_until)
 
             # 7) Real-browser rVFC + srcObject rebind recovery check

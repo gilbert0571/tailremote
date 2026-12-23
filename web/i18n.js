@@ -1,4 +1,4 @@
-export const I18N_VERSION = '971d7a70554d';
+export const I18N_VERSION = '68dfa6732d1b';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -117,7 +117,8 @@ const EN_DICT = {
   "panel.advanced": "Advanced & diagnostics",
   "panel.codec": "Codec",
   "panel.hdr": "HDR",
-  "panel.swapCtrlCmd": "Swap Ctrl / Cmd",
+  "panel.swapCtrlCmd": "Swap LCtrl / Cmd",
+  "panel.swapCtrlCmdDesc": "Left Ctrl sends ⌘ and the Windows key sends Ctrl. Right Ctrl is unchanged.",
   "panel.automatic": "Automatic",
   "panel.automaticCodec": "Automatic ({codec})",
   "panel.relayFixAction": "Copy AI fix prompt",

@@ -351,7 +351,7 @@ def run_swap_ctrl_cmd_check(
     status_state: dict[str, Any],
     wait_until: Any,
 ) -> None:
-    """Verify cross-OS Swap Ctrl / Cmd UI toggle swaps ControlLeft <-> MetaLeft in binary DataChannel frames."""
+    """Verify cross-OS Swap LCtrl / Cmd UI toggle swaps ControlLeft <-> MetaLeft in binary DataChannel frames."""
     is_mac = bool(cdp.evaluate("/Mac/i.test(navigator.platform || navigator.userAgent || '')", session_id))
     status_state["platform"] = "windows" if is_mac else "macos"
     status_state["displays"] = [
@@ -432,7 +432,7 @@ def run_swap_ctrl_cmd_check(
                 const details = document.querySelector('#panel details');
                 if (details) details.open = true;
                 for (const field of document.querySelectorAll('#panel .field')) {
-                  if (field.textContent.includes('Swap Ctrl / Cmd')) {
+                  if (field.textContent.includes('Ctrl / Cmd')) {
                     const btns = [...field.querySelectorAll('button')];
                     return { off: btns[0] || null, on: btns[1] || null };
                   }
@@ -441,7 +441,7 @@ def run_swap_ctrl_cmd_check(
               };
               const before = firePair();
               const { off, on } = findSwapButtons();
-              if (!off || !on) return { error: 'Swap Ctrl / Cmd segmented control not found' };
+              if (!off || !on) return { error: 'Swap LCtrl / Cmd segmented control not found' };
               const initialOff = off.getAttribute('aria-pressed');
               on.click();
               const onPressed = on.getAttribute('aria-pressed');
