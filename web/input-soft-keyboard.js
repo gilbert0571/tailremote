@@ -17,6 +17,73 @@ export const swapCodes = {
 export const isMetaCode = (code) => code === 'MetaLeft' || code === 'MetaRight';
 export const swapModBits = (flags) => (flags & ~10) | ((flags & 2) << 2) | ((flags & 8) >> 2);
 
+// A Windows keyboard reports its logo key as OSLeft/OSRight, which the host key
+// tables have no entry for, so rename it to the Command key it already acts as.
+export const logoCodes = { OSLeft: 'MetaLeft', OSRight: 'MetaRight' };
+
+// The Fn / Windows swap works on those role names: the fn key takes over the
+// Command role and the logo key becomes a host fn key.
+export const fnWinCodes = {
+  Fn: 'MetaLeft',
+  FnLeft: 'MetaLeft',
+  FnRight: 'MetaRight',
+  MetaLeft: 'Fn',
+  MetaRight: 'Fn',
+};
+
+// Order matters: logo name -> Command role, then the Fn / Windows swap, then the
+// Ctrl / Cmd swap. Composing them keeps the two toggles independent, so a Windows
+// client pressing Fn, Win or Ctrl reaches exactly one host key for each toggle set.
+export function wireKeyCode(code, { fnWin = false, swap = false } = {}) {
+  let wire = logoCodes[code] || code;
+  if (fnWin) wire = fnWinCodes[wire] || wire;
+  if (swap) wire = swapCodes[wire] || wire;
+  return wire;
+}
+
+// The physical logo key sets the Command bit; in this mode it means fn, which has
+// no wire modifier bit of its own (the host learns fn from the fn key event).
+export const clearLogoModBits = (flags) => flags & ~8;
+
+// Composes the physical modifier bits with both swaps in the same order as the codes.
+export const wireModFlags = (rawFlags, { swap = false, fnWin = false } = {}) => {
+  const flags = fnWin ? clearLogoModBits(rawFlags) : rawFlags;
+  return swap ? swapModBits(flags) : flags;
+};
+
+export function canSwapFnWin(hostPlatform, touchViewer = false) {
+  if (touchViewer || hostPlatform !== 'macos') return false;
+  const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '') : '';
+  const plat = typeof navigator !== 'undefined' ? (navigator.platform || ua) : '';
+  if (/iPhone|iPad|iPod|Android/i.test(ua)) return false;
+  return /Windows|Win32|Win64/i.test(plat + ' ' + ua);
+}
+
+// A user-designated key becomes the fn/Command source whatever the browser calls it.
+export function matchesKeySource(event, source) {
+  if (!event || !source) return false;
+  const code = event.code && event.code !== 'Unidentified' ? event.code : '';
+  const key = event.key || '';
+  const keyCode = event.keyCode || 0;
+  if (source.code) {
+    if (!code || code !== source.code) return false;
+  } else if (source.key) {
+    if (!key || key !== source.key) return false;
+  } else if (source.keyCode) {
+    if (!keyCode || keyCode !== source.keyCode) return false;
+  } else {
+    return false;
+  }
+  // Left/right only matters when the captured key had no code to tell them apart.
+  if (source.location != null && (event.location || 0) !== source.location) return false;
+  return true;
+}
+
+export function describeKeySource(source) {
+  if (!source) return '';
+  return source.code || source.key || (source.keyCode ? 'keyCode ' + source.keyCode : '');
+}
+
 export function canSwapCtrlCmd(hostPlatform, touchViewer = false) {
   if (touchViewer || !hostPlatform) return false;
   const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '') : '';

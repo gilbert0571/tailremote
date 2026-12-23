@@ -1,7 +1,8 @@
 import { api } from './api.js';
 import { copyTextToClipboard } from './clipboard-data.js';
 import { t } from './i18n.js';
-import { canSwapCtrlCmd } from './input.js';
+import { canSwapCtrlCmd, canSwapFnWin } from './input.js';
+import { describeKeySource } from './input-soft-keyboard.js';
 
 export function formatNetworkPath(path) {
   if (!path) return '';
@@ -63,6 +64,10 @@ export function renderStreamPanel({
   getPrefs,
   getSwapCtrlCmd,
   setSwapCtrlCmd,
+  getSwapFnWin,
+  setSwapFnWin,
+  getFnWinSource,
+  setFnWinSource,
   getCurrent,
   save,
   codecName,
@@ -138,6 +143,77 @@ export function renderStreamPanel({
   if (canSwapCtrlCmd(getHost()?.platform, touchViewer)) {
     segmentedField(details, t('panel.swapCtrlCmd'), [['off', t('panel.off')], ['on', t('panel.on')]],
       getSwapCtrlCmd?.() ? 'on' : 'off', (v) => setSwapCtrlCmd?.(v === 'on'));
+  }
+  if (canSwapFnWin(getHost()?.platform, touchViewer)) {
+    const swapRow = segmentedField(details, t('panel.swapFnWin'), [['off', t('panel.off')], ['on', t('panel.on')]],
+      getSwapFnWin?.() ? 'on' : 'off', (v) => {
+        setSwapFnWin?.(v === 'on');
+        syncFnWinRow();
+      });
+    const hint = el('p', t('panel.swapFnWinDesc'), 'fieldHint');
+    details.append(hint);
+    const sourceRow = el('div', null, 'field');
+    const sourceValue = el('span', '', 'fieldValue');
+    const captureBtn = el('button', t('panel.fnWinCapture'), 'panelActionBtn');
+    captureBtn.type = 'button';
+    let stopCapture = null;
+    function renderSource() {
+      const source = getFnWinSource?.();
+      sourceValue.textContent = source
+        ? t('panel.fnWinSourceDetected', { key: describeKeySource(source) })
+        : t('panel.fnWinSourceAuto');
+    }
+    function syncFnWinRow() {
+      const on = Boolean(getSwapFnWin?.());
+      hint.hidden = !on;
+      sourceRow.hidden = !on;
+      if (!on && stopCapture) stopCapture();
+    }
+    function stopCaptureListening() {
+      if (!stopCapture) return;
+      stopCapture();
+      stopCapture = null;
+      captureBtn.textContent = t('panel.fnWinCapture');
+    }
+    captureBtn.onclick = () => {
+      if (stopCapture) {
+        stopCaptureListening();
+        return;
+      }
+      captureBtn.textContent = t('panel.fnWinCaptureArmed');
+      let settled = false;
+      const onKey = (event) => {
+        if (settled) return;
+        if (['ShiftLeft','ShiftRight','ControlLeft','ControlRight','AltLeft','AltRight','MetaLeft','MetaRight'].includes(event.code)) return;
+        settled = true;
+        cleanup();
+        setFnWinSource?.({
+          code: event.code && event.code !== 'Unidentified' ? event.code : '',
+          key: event.key || '',
+          keyCode: event.keyCode || 0,
+          location: event.location ? event.location : null,
+        });
+        renderSource();
+        captureBtn.textContent = t('panel.fnWinCapture');
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        showToast?.(t('panel.fnWinCaptureMiss'), 4200);
+        captureBtn.textContent = t('panel.fnWinCapture');
+      }, 6000);
+      function cleanup() {
+        window.removeEventListener('keydown', onKey, true);
+        clearTimeout(timer);
+      }
+      window.addEventListener('keydown', onKey, true);
+      stopCapture = cleanup;
+    };
+    sourceRow.append(el('span', t('panel.fnWinSource')), sourceValue, captureBtn);
+    details.append(sourceRow);
+    renderSource();
+    syncFnWinRow();
   }
   const readings = el('dl', null, 'readings');
   function reading(label) {
