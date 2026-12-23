@@ -95,33 +95,6 @@ function startViewer() {
     } catch {}
     input?.releaseAll?.();
   };
-  let swapFnWin = false;
-  let fnWinSource = null;
-  try {
-    swapFnWin = localStorage.getItem('tailremote.swapFnWin') === '1';
-    const storedSource = JSON.parse(localStorage.getItem('tailremote.swapFnWinSource') || 'null');
-    if (storedSource && typeof storedSource === 'object' &&
-        (storedSource.code || storedSource.key || storedSource.keyCode)) {
-      fnWinSource = storedSource;
-    }
-  } catch {}
-  const getSwapFnWin = () => swapFnWin;
-  const getFnWinSource = () => fnWinSource;
-  const setFnWinSource = (source) => {
-    fnWinSource = source && typeof source === 'object' ? source : null;
-    try {
-      if (fnWinSource) localStorage.setItem('tailremote.swapFnWinSource', JSON.stringify(fnWinSource));
-      else localStorage.removeItem('tailremote.swapFnWinSource');
-    } catch {}
-    input?.releaseAll?.();
-  };
-  const setSwapFnWin = (enabled) => {
-    swapFnWin = Boolean(enabled);
-    try {
-      localStorage.setItem('tailremote.swapFnWin', swapFnWin ? '1' : '0');
-    } catch {}
-    input?.releaseAll?.();
-  };
   const getCurrent = () => session?.current;
   const beginSelection = () => ++selectionGeneration;
   const getSelectionGeneration = () => selectionGeneration;
@@ -631,8 +604,6 @@ function startViewer() {
     mode: () => (prefs?.touch === 'direct' ? 'direct' : 'mouse'),
     getHost,
     getSwapCtrlCmd,
-    getSwapFnWin,
-    getFnWinSource,
     send: (data) => getCurrent()?.sendInput(data) ?? false,
     cancelPending: () => getCurrent()?.sendInput.cancelPending?.(),
     onBeforePaste: transfer.syncClipboardBeforePaste,
@@ -654,10 +625,6 @@ function startViewer() {
     getPrefs,
     getSwapCtrlCmd,
     setSwapCtrlCmd,
-    getSwapFnWin,
-    setSwapFnWin,
-    getFnWinSource,
-    setFnWinSource,
     getCurrent,
     save,
     streamMode,

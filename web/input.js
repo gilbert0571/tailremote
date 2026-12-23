@@ -1,40 +1,15 @@
 import { setReliableChannelCloseHandler } from './input-sender.js';
-import {
-  canSwapCtrlCmd,
-  canSwapFnWin,
-  isClipboardShortcut,
-  isMetaCode,
-  matchesKeySource,
-  modifierBits,
-  wireKeyCode,
-  wireModFlags,
-} from './input-soft-keyboard.js';
+import { canSwapCtrlCmd, isClipboardShortcut, isMetaCode, modifierBits, swapCodes, swapModBits } from './input-soft-keyboard.js';
 import { installTouchInput } from './input-touch.js';
 import { extractClipboardData } from './transfer-clipboard.js';
 
 export { inputSender } from './input-sender.js';
-export { canSwapCtrlCmd, canSwapFnWin };
+export { canSwapCtrlCmd };
 
 const buttonBits = [1, 4, 2, 8, 16];
 const clamp = (n) => Math.max(0, Math.min(1, n));
 
-export function installInput({
-  stage,
-  zoom,
-  touchViewer,
-  touchCursor,
-  softKeyboard,
-  send,
-  cancelPending,
-  mode,
-  getHost,
-  getSwapCtrlCmd,
-  getSwapFnWin,
-  getFnWinSource,
-  onBeforePaste,
-  onRemoteClipboardAction,
-  pasteTimeoutMs = 10000,
-}) {
+export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboard, send, cancelPending, mode, getHost, getSwapCtrlCmd, onBeforePaste, onRemoteClipboardAction, pasteTimeoutMs = 10000 }) {
   const rawTransmit = send;
   let wireButtons = 0;
   let flushPendingTapRef = null;
@@ -219,13 +194,7 @@ export function installInput({
   const pendingModReleases = new Map();
   const { latched } = state;
   const swapEnabled = () => Boolean(getSwapCtrlCmd?.() && canSwapCtrlCmd(getHost?.()?.platform, touchViewer));
-  // The two swaps are independent toggles; wireKeyCode applies them in a fixed
-  // order so every physical key still reaches exactly one host key.
-  const fnWinEnabled = () =>
-    Boolean(getSwapFnWin?.() && canSwapFnWin(getHost?.()?.platform, touchViewer));
-  const mapWireCode = (code) => wireKeyCode(code, { fnWin: fnWinEnabled(), swap: swapEnabled() });
-  const adjustedModBits = (rawFlags) =>
-    wireModFlags(rawFlags, { swap: swapEnabled(), fnWin: fnWinEnabled() });
+  const mapWireCode = (code) => (swapEnabled() ? (swapCodes[code] || code) : code);
   const hasPhysicalMeta = () => held.has('MetaLeft') || held.has('MetaRight');
   const hasPhysicalControl = () =>
     held.has('ControlLeft') || held.has('ControlRight') ||
@@ -279,12 +248,14 @@ export function installInput({
     );
   }
   function modifiers(event) {
-    let flags = adjustedModBits(rawEventModifiers(event));
+    let flags = rawEventModifiers(event);
+    if (swapEnabled()) flags = swapModBits(flags);
     for (const code of latched) flags |= modifierBits[code];
     return flags;
   }
   function eventModifiers(event) {
-    return adjustedModBits(rawEventModifiers(event));
+    const flags = rawEventModifiers(event);
+    return swapEnabled() ? swapModBits(flags) : flags;
   }
   function key(action, code, flags = 0, repeat = false) {
     flushPendingTapRef?.();
@@ -499,11 +470,6 @@ export function installInput({
   function resolveKeyCode(event) {
     const raw = rawKeyCode(event);
     if (getHost?.()?.platform === 'windows' && event.key === 'HangulMode') return 'Lang1';
-    if (!fnWinEnabled()) return raw;
-    // Browsers disagree on how the fn key shows up; a captured source key covers
-    // the models that report it under a private code or with no code at all.
-    if (matchesKeySource(event, getFnWinSource?.())) return 'Fn';
-    if (!raw && event.key === 'Fn') return 'Fn';
     return raw;
   }
   function matchesResolvedEntry(raw, event, entry) {
@@ -552,10 +518,7 @@ export function installInput({
       if (!code) return;
     }
     const rawMods = rawEventModifiers(event);
-    const mods = adjustedModBits(rawMods);
-    // The fn key carries no modifier bit, so a swapped Fn key only shows up in the
-    // wire codes the viewer is already holding.
-    const clipMods = fnWinEnabled() ? rawMods | wireModMask() : rawMods;
+    const mods = swapEnabled() ? swapModBits(rawMods) : rawMods;
     if (down && getHost?.()?.platform === 'windows' &&
         (mods & 2) && (mods & 4) && !(mods & 8) &&
         (code === 'End' || code === 'Delete')) {
@@ -570,7 +533,7 @@ export function installInput({
         metaChordKeys.add(code);
       }
     }
-    const clipAction = down && !event.repeat ? isClipboardShortcut(code, clipMods) : null;
+    const clipAction = down && !event.repeat ? isClipboardShortcut(code, rawMods) : null;
     if (clipAction === 'paste' && onBeforePaste) {
       const isNativePaste = isMacClient
         ? (event.metaKey && !event.ctrlKey && !event.shiftKey)

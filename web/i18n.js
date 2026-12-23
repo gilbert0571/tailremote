@@ -1,4 +1,4 @@
-export const I18N_VERSION = '70335872451c';
+export const I18N_VERSION = '971d7a70554d';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -118,14 +118,6 @@ const EN_DICT = {
   "panel.codec": "Codec",
   "panel.hdr": "HDR",
   "panel.swapCtrlCmd": "Swap Ctrl / Cmd",
-  "panel.swapFnWin": "Swap Fn / Win",
-  "panel.swapFnWinDesc": "Send ⌘ from the Fn key and turn the Windows key into fn on the host.",
-  "panel.fnWinSource": "Fn key",
-  "panel.fnWinCapture": "Detect Fn key",
-  "panel.fnWinCaptureArmed": "Press Fn now…",
-  "panel.fnWinCaptureMiss": "No key was detected — this browser does not report that key. Pick another key to send ⌘.",
-  "panel.fnWinSourceAuto": "Automatic",
-  "panel.fnWinSourceDetected": "Detected: {key}",
   "panel.automatic": "Automatic",
   "panel.automaticCodec": "Automatic ({codec})",
   "panel.relayFixAction": "Copy AI fix prompt",
