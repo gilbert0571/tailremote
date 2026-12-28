@@ -593,7 +593,7 @@ int runWake(const std::vector<std::string>& args) {
         }
     }
 
-    auto wr = wol::wakeInterfaces(targetInterfaces, broadcastOverride, onlinePeers, deviceName());
+    auto wr = wol::wakeInterfaces(targetInterfaces, broadcastOverride, onlinePeers, deviceName(), &localLans);
     if (!wr.ok) {
         return fail(wr.error.empty() ? "Could not send Wake-on-LAN packet." : wr.error);
     }

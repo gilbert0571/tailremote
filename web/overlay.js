@@ -1,7 +1,7 @@
 import { api } from './api.js';
 import { copyTextToClipboard } from './clipboard-data.js';
 import { getLanguage, localizeError, t } from './i18n.js';
-import { formatNetworkPath } from './panels.js';
+import { formatNetworkPath, initConnectionAuth } from './panels.js';
 
 export const $ = (id) => document.getElementById(id);
 
@@ -109,10 +109,12 @@ export function resolveSlowConnectActions({
 } = {}) {
   const iceReady = ice === 'connected' || ice === 'completed';
   const decodeStalled = iceReady && pkts > 0 && decoded === 0;
+  const isHevc = /h265|hevc/i.test(codecMime || '') || (!codecMime && codecPref === 'H265');
   const alreadyH264 = codecPref === 'H264' || /h264/i.test(codecMime || '');
+  const showFallbackH264 = Boolean(decodeStalled && isHevc && canH264 && !alreadyH264);
   return {
-    showDataSaver: !dataSaver,
-    showFallbackH264: Boolean(decodeStalled && canH264 && !alreadyH264),
+    showDataSaver: !dataSaver && !showFallbackH264,
+    showFallbackH264,
   };
 }
 
@@ -132,6 +134,7 @@ export function resolveHostCaptureCause(status) {
     return {
       code: 'session-locked',
       message: t('conn.sessionLocked'),
+      canUnlock: status.canUnlock === true,
       rawError: typeof status.lastSessionError === 'string' ? status.lastSessionError : '',
     };
   }
@@ -188,7 +191,7 @@ export function initOverlay({
   let hudTimer;
   let hudPrev = null;
   let hudPath = '';
-  let hudPathSession = null;
+  let hudGeneration = 0;
   let hudPathFetchedAt = 0;
   const statsListeners = new Set();
   let latestStats = null;
@@ -268,25 +271,29 @@ export function initOverlay({
     weakNetSession = getCurrent() || null;
   };
 
+  const resetHud = () => {
+    ++hudGeneration;
+    hudPrev = null;
+    hudPath = '';
+    hudPathFetchedAt = 0;
+    const current = getCurrent();
+    if (current) current.hdr = false;
+    $('statsHudText').textContent = t('hud.connecting');
+    $('statsHudDot').className = 'hudDot';
+  };
+
   const refreshHud = () => {
     clearInterval(hudTimer);
-    hudPrev = null;
-    const hud = $('statsHud');
-    const showHud = Boolean(getPrefs()?.hud);
-    hud.hidden = !showHud;
-    if (showHud) {
-      $('statsHudText').textContent = t('hud.connecting');
-      $('statsHudDot').className = 'hudDot';
-    }
+    resetHud();
+    $('statsHud').hidden = !getPrefs()?.hud;
     const sampleHud = async () => {
       if (document.visibilityState !== 'visible') return;
+      const generation = hudGeneration;
       const curSession = getCurrent();
       if (!curSession) {
         latestStats = null;
         setRevealNetState('ok');
         setRevealRelayState('');
-        hudPath = '';
-        hudPathSession = null;
         if (weakNetSession !== null) {
           weakNet.reset();
           weakNetSession = null;
@@ -315,23 +322,32 @@ export function initOverlay({
         }
         return;
       }
-      if (curSession.id) {
+      if (curSession.id && curSession.pc.connectionState === 'connected') {
         const nowMs = Date.now();
-        if (hudPathSession !== curSession || nowMs - hudPathFetchedAt >= 5000) {
-          hudPathSession = curSession;
+        if (nowMs - hudPathFetchedAt >= 5000) {
           hudPathFetchedAt = nowMs;
           api('/api/sessions/' + encodeURIComponent(curSession.id) + '/stats')
             .then((rec) => {
-              if (getCurrent() !== curSession) return;
+              if (generation !== hudGeneration || getCurrent() !== curSession) return;
+              if (rec.framesEncoded === 0) hudPathFetchedAt = 0;
+              curSession.hdr = rec.hdr === true;
               hudPath = rec.networkPath || '';
               setRevealRelayState(hudPath);
             })
-            .catch(() => {});
+            .catch(async (error) => {
+              if (error.status !== 404 || getCurrent() !== curSession) return;
+              const cause = await probeHostCaptureCause(true);
+              if (!cause || getCurrent() !== curSession) return;
+              session?.stopSession();
+              showConnection(cause.message, true, {
+                context: 'WebRTC session', hostErrorCode: cause.code, hostError: cause.rawError,
+              });
+            });
         }
       }
       try {
         const report = await curSession.pc.getStats();
-        if (curSession !== getCurrent()) return;
+        if (generation !== hudGeneration || curSession !== getCurrent()) return;
         latestStats = { session: curSession, report, at: performance.now() };
         recordRtcStats?.(report, curSession.pc);
         notifyStats(curSession, report, null);
@@ -395,9 +411,13 @@ export function initOverlay({
           }
         }
         if (!getPrefs()?.hud) return;
-        const relayLabel = hudPath.startsWith('relay:') ? formatNetworkPath(hudPath) : null;
+        const relayLabel =
+          hudPath.startsWith('relay:') || hudPath === 'peer-relay'
+            ? formatNetworkPath(hudPath)
+            : null;
+        const name = codec?.mimeType?.split('/')[1]?.toUpperCase();
         const parts = [
-          codec?.mimeType ? codec.mimeType.split('/')[1]?.toUpperCase() : null,
+          /^(H\.?265|HEVC)$/.test(name) ? (curSession.hdr ? 'H.265 HDR' : 'H.265') : name,
           fps !== null ? fps + ' fps' : null,
           rtt !== null ? rtt + ' ms' : null,
           relayLabel,
@@ -458,6 +478,8 @@ export function initOverlay({
     $('connection').hidden = false;
     $('connection').classList.toggle('failed', failed);
     $('connectionTitle').textContent = title;
+    $('unlockForm').reset();
+    $('unlockForm').hidden = true;
     $('authForm').hidden = true;
     $('authError').hidden = true;
     $('switchDirection').hidden = true;
@@ -482,6 +504,8 @@ export function initOverlay({
           $('connectionTitle').textContent = cause.message;
           $('dataSaverButton').hidden = true;
           $('fallbackH264Button').hidden = true;
+          $('reconnect').hidden = false;
+          if (cause.code === 'session-locked') showLocked(cause.canUnlock);
           if (lastAIDiag === aiDiag) {
             lastAIDiag = { ...aiDiag, hostErrorCode: cause.code, hostError: cause.rawError };
           }
@@ -552,6 +576,10 @@ export function initOverlay({
         : { showDataSaver: false, showFallbackH264: false };
       $('dataSaverButton').hidden = !actions.showDataSaver;
       $('fallbackH264Button').hidden = !actions.showFallbackH264;
+      if (actions.showFallbackH264) {
+        lastAIDiag = { context: 'WebRTC video stream', error: 'HEVC video received but no frames decoded' };
+        $('copyForAI').hidden = false;
+      }
     };
     slowConnectTimer = setTimeout(() => {
       slowConnectTimer = null;
@@ -560,31 +588,7 @@ export function initOverlay({
     }, 4000);
   };
 
-  const showAuth = (message = '') => {
-    showConnection(t('conn.authPrompt'), true);
-    $('reconnect').hidden = true;
-    $('authForm').hidden = false;
-    $('authError').textContent = message;
-    $('authError').hidden = !message;
-    $('authSubmit').disabled = false;
-    setTimeout(() => $('authToken').focus(), 0);
-  };
-
-  $('authForm').onsubmit = async (event) => {
-    event.preventDefault();
-    const token = $('authToken').value.trim();
-    if (!token) return;
-    $('authSubmit').disabled = true;
-    $('authError').hidden = true;
-    try {
-      await api('/api/auth', 'POST', { token });
-      $('authToken').value = '';
-      showConnection(t('conn.connecting'));
-      await load();
-    } catch (error) {
-      showAuth(error.message || t('conn.badToken'));
-    }
-  };
+  const { showAuth, showLocked } = initConnectionAuth({ showConnection, getHost, load });
 
   $('copyForAI').onclick = async () => {
     const diag = lastAIDiag;
@@ -614,11 +618,13 @@ export function initOverlay({
 
   return {
     refreshHud,
+    resetHud,
     resetWeakNetworkDetector,
     showConnection,
     clearSlowConnect,
     startSlowConnectDiag,
     showAuth,
+    showLocked,
     subscribeRtcStats,
     getLatestRtcStats,
   };

@@ -46,6 +46,11 @@ void tr_host_format_direct_access_url(const char *ip, uint16_t port, const char 
 void tr_host_format_direct_qr_target(const char *ip, uint16_t port, const char *token,
                                      const char *label, bool totp_enabled, char *out, size_t cap);
 
+int tr_host_generate_direct_token(char *out, size_t cap);
+bool tr_host_is_short_direct_token(const char *token);
+void tr_host_format_direct_share_url(const char *ip, uint16_t port, const char *token,
+                                     char *out, size_t cap);
+
 #ifdef __cplusplus
 }
 #endif
